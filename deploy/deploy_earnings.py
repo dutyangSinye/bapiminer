@@ -5,7 +5,7 @@ import base64
 import sys
 import paramiko
 
-HOST, PORT = "nas.sinyerobot.com", 10000
+HOST, PORT = "bapimine.click", 10000
 USER, PW = "<REDACTED_USER>", "<REDACTED_PASS>"
 LOCAL = r"C:\Users\Admin\WorkBuddy\2026-10-19-18-33-08\minrigs\server"
 REMOTE_DIR = "/data_7HKERMAF/minrigs"
