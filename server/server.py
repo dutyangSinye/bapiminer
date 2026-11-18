@@ -1931,6 +1931,57 @@ def ip_geo_of(ip):
 
 
 
+# ---- 注册入口防刷 ----------------------------------------------------------
+# 扫描器（sqlmap / nmap 指纹）会直接 POST /api/report 伪造矿机：
+#   名字形如 a' OR '1'='1、nbtmpnaiafj、001/DESKTOP/GPU/MINER，
+#   且 client_version 为空、gpus 为空、永不产出算力。
+#   真实矿机端一定会带上客户端版本号与显卡列表，据此做准入。
+RIG_NAME_RE = re.compile(r"^[\w\u4e00-\u9fff][\w\u4e00-\u9fff ._\-()\u00b7]{0,31}$")
+_new_rig_hits = {}
+_new_rig_lock = threading.Lock()
+NEW_RIG_PER_5MIN = 20
+
+
+def valid_rig_name(n):
+    """矿机名只允许中英文/数字/空格与 - _ . ( ) ·，禁止引号分号等探测载荷。"""
+    n = str(n or "").strip()
+    return bool(n) and len(n) <= 32 and bool(RIG_NAME_RE.match(n))
+
+
+def new_rig_gate(name, payload, client_ip):
+    """新矿机首次注册的准入判断：返回错误字符串，通过则返回 None。"""
+    if not valid_rig_name(name):
+        return "矿机名不合法（只允许中英文、数字、空格与 - _ . ( ) ，最长 32 字符）"
+    if not str(payload.get("client_version") or "").strip():
+        return "首次接入需要矿机端上报客户端版本号"
+    wallet = str(payload.get("wallet") or "").strip()
+    gpus = payload.get("gpus") or []
+    if not (wallet.startswith("prl1") or gpus):
+        return "首次接入需要先填写钱包地址（或至少能上报到显卡信息）"
+    now = time.time()
+    ip = client_ip or "-"
+    with _new_rig_lock:
+        arr = [t for t in _new_rig_hits.get(ip, []) if now - t < 300]
+        if len(arr) >= NEW_RIG_PER_5MIN:
+            _new_rig_hits[ip] = arr
+            return "该 IP 5 分钟内新增矿机过多，请稍后再试"
+        arr.append(now)
+        if len(_new_rig_hits) > 2000:
+            _new_rig_hits.clear()
+        _new_rig_hits[ip] = arr
+    return None
+
+
+def log_probe_reject(client_ip, name, reason):
+    try:
+        with open(os.path.join(DATA_DIR, "probe.log"), "a", encoding="utf-8") as f:
+            f.write("%s\t%s\t%s\t%s\n"
+                    % (time.strftime("%Y-%m-%d %H:%M:%S"), client_ip or "-",
+                       str(name)[:64].replace("\t", " "), reason))
+    except OSError:
+        pass
+
+
 def handle_report(payload, client_ip=""):
     name = str(payload.get("name") or "").strip()
     token = str(payload.get("token") or "").strip()
@@ -1944,6 +1995,12 @@ def handle_report(payload, client_ip=""):
     if disp and len(disp) > 64:
         disp = disp[:64]
     if row is None:
+        _gate = new_rig_gate(name, payload, client_ip)
+        if _gate:
+            log_probe_reject(client_ip, name, _gate)
+            print("[probe] 拒绝注册 %r from %s：%s"
+                  % (name, client_ip or "-", _gate), flush=True)
+            return {"ok": False, "error": "注册被拒绝：" + _gate}
         c.execute("INSERT INTO rigs(name,token,first_seen,last_seen,status,wallet,display_name) "
                   "VALUES(?,?,?,?,?,?,?)",
                   (name, token, time.time(), time.time(), "online",
@@ -3701,6 +3758,47 @@ class Handler(BaseHTTPRequestHandler):
                       "矿机 %s 接入码已重置，等待矿机端重新绑定" % rig)
             print("[rig] 接入码已重置：%s" % rig)
             return self._json({"ok": True, "rig": rig})
+
+        if p == "/api/purge_junk":
+            # 清理扫描器伪造的矿机：从未上报客户端版本、从未上报显卡、从无算力。
+            # 参数 {dry: true} 只列不删。
+            auth = self._auth()
+            if not auth:
+                return self._deny()
+            if not auth.get("is_admin"):
+                return self._json({"ok": False, "error": "仅管理员可用"}, 403)
+            body = self._read_json()
+            if "__error__" in body:
+                body = {}
+            dry = bool(body.get("dry"))
+            c = db()
+            rows = c.execute(
+                "SELECT name, last_ip, last_report, client_version FROM rigs").fetchall()
+            kill = []
+            for r in rows:
+                if str(r["client_version"] or "").strip():
+                    continue
+                try:
+                    snap = json.loads(r["last_report"] or "{}")
+                except (ValueError, TypeError):
+                    snap = {}
+                if snap.get("gpus") or float(snap.get("ths") or 0) > 0:
+                    continue
+                kill.append(r["name"])
+            if dry or not kill:
+                return self._json({"ok": True, "dry": dry, "candidates": kill})
+            with _db_lock:
+                q = ",".join(["?"] * len(kill))
+                for t in ("samples", "alerts", "commands", "rig_owner_log"):
+                    try:
+                        c.execute("DELETE FROM " + t + " WHERE rig IN (" + q + ")", kill)
+                    except sqlite3.Error:
+                        pass
+                c.execute("DELETE FROM rigs WHERE name IN (" + q + ")", kill)
+                c.commit()
+            print("[rig] 已清理伪造矿机 %d 台：%s"
+                  % (len(kill), ", ".join(kill[:12])), flush=True)
+            return self._json({"ok": True, "deleted": len(kill), "names": kill})
 
         if p == "/api/kernel/check":
             auth = self._auth()

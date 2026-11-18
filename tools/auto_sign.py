@@ -73,10 +73,21 @@ def nums(v):
     return out
 
 
-def same_patch_line(old, new):
-    """同 major.minor 才算补丁升级。"""
+# 每个项目的版本号规则不同，「补丁级」的边界也不同：
+#   srbminer 3.8.6 → 3.8.7   ：前两段相同即为补丁升级
+#   wildrig  0.52.1 → 0.52.2 ：同上（0.51.9 → 0.52.1 才是次版本）
+#   bzminer  v100.80 → v100.81：它每发一版都加第二段，100 才是大版本
+#                              → 只要求第一段相同
+PATCH_SAME_PREFIX = {"srbminer": 2, "wildrig": 2, "bzminer": 1}
+
+
+def same_patch_line(old, new, kernel=None):
+    """按各项目的版本规则判断是否属于「补丁级」升级。"""
     a, b = nums(old), nums(new)
-    return len(a) >= 2 and len(b) >= 2 and a[0] == b[0] and a[1] == b[1]
+    n = PATCH_SAME_PREFIX.get(kernel or "", 2)
+    if len(a) < n or len(b) < n:
+        return False
+    return a[:n] == b[:n]
 
 
 def gh_assets(repo):
@@ -152,7 +163,7 @@ def main():
             skipped.append("%s: 哈希不一致（GitHub %s… vs 中控 %s…），拒绝签发"
                            % (name, digest[:12], c["sha256"][:12]))
             continue
-        if not args.allow_minor and not same_patch_line(old, latest):
+        if not args.allow_minor and not same_patch_line(old, latest, name):
             skipped.append("%s: %s → %s 跨次版本，需人工评估（--allow-minor 才放行）"
                            % (name, old, latest))
             continue
