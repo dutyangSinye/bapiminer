@@ -8,7 +8,7 @@ from PyInstaller.utils.win32 import versioninfo as vi
 _BRAND_ICO = os.path.join(SPECPATH, '..', 'brand', 'export', 'bapiminer.ico')
 
 # exe 属性（资源管理器右键 → 属性 → 详细信息）统一品牌信息
-_APP_VERSION = (1, 13, 0, 18)
+_APP_VERSION = (1, 13, 0, 19)
 _VERSION_INFO = vi.VSVersionInfo(
     ffi=vi.FixedFileInfo(
         filevers=_APP_VERSION, prodvers=_APP_VERSION,
@@ -18,12 +18,12 @@ _VERSION_INFO = vi.VSVersionInfo(
             vi.StringTable('080404b0', [
                 vi.StringStruct('CompanyName', '芯烨 Sinye'),
                 vi.StringStruct('FileDescription', '扒皮矿工·矿机端'),
-                vi.StringStruct('FileVersion', '1.13.0.18'),
+                vi.StringStruct('FileVersion', '1.13.0.19'),
                 vi.StringStruct('InternalName', 'BaPiMiner'),
                 vi.StringStruct('LegalCopyright', 'Copyright (C) 2026 芯烨 Sinye'),
                 vi.StringStruct('OriginalFilename', 'BaPiMiner.exe'),
                 vi.StringStruct('ProductName', '扒皮矿工 BaPiMiner'),
-                vi.StringStruct('ProductVersion', '1.13.0.18'),
+                vi.StringStruct('ProductVersion', '1.13.0.19'),
             ])]),
         vi.VarFileInfo([vi.VarStruct('Translation', [2052, 1200])]),
     ])
@@ -56,7 +56,8 @@ exe = EXE(
     strip=False,
     upx=True,
     upx_exclude=[],
-    runtime_tmpdir=None,
+    # 单文件解压使用当前用户目录，避免系统 TEMP 权限导致启动前退出。
+    runtime_tmpdir=r'%LOCALAPPDATA%\BaPiMiner\Temp',
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,

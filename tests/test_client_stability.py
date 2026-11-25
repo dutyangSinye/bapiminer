@@ -1,0 +1,607 @@
+# -*- coding: utf-8 -*-
+"""离线稳定性回归：不启动矿工，不访问中控，不修改真实配置。
+
+运行：python -B tests/test_client_stability.py
+"""
+import ast
+import copy
+import hashlib
+import io
+import queue
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "client"))
+import miner_client as mc
+
+REAL_ENSURE_KERNEL = mc.ensure_kernel
+SOURCE = ast.parse((ROOT / "client" / "miner_client.py").read_text(encoding="utf-8"))
+GUI = next(n for n in SOURCE.body if isinstance(n, ast.FunctionDef) and n.name == "run_gui")
+
+
+def gui_fragment(first, last, namespace):
+    """在原有函数作用域执行真实 GUI 片段，省去窗口/托盘/HTTP 等副作用。"""
+    start = next(i for i, n in enumerate(GUI.body) if first(n))
+    end = next(i for i, n in enumerate(GUI.body[start:], start) if last(n))
+    wrapper = ast.parse("def probe():\n    pass\n").body[0]
+    wrapper.body = copy.deepcopy(GUI.body[start:end]) + [
+        ast.Return(value=ast.Call(func=ast.Name(id="locals", ctx=ast.Load()), args=[], keywords=[]))]
+    module = ast.fix_missing_locations(ast.Module(body=[wrapper], type_ignores=[]))
+    exec(compile(module, "<GUI stability probe>", "exec"), namespace)
+    return namespace["probe"]()
+
+
+def assigned(name):
+    return lambda n: isinstance(n, ast.Assign) and any(
+        isinstance(t, ast.Name) and t.id == name for t in n.targets)
+
+
+def function(name):
+    return lambda n: isinstance(n, ast.FunctionDef) and n.name == name
+
+
+class FakeProcess:
+    pid = 424242  # 所有系统进程调用均被拦截，不使用这个 PID 操作系统
+
+    def __init__(self, stubborn=False):
+        self.stubborn = stubborn
+        self.returncode = None
+        self.stdout = io.BytesIO()
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        if not self.stubborn:
+            self.returncode = 0
+
+    kill = terminate
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            raise TimeoutError("process still alive")
+        return self.returncode
+
+
+class EngineCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = dict(mc.DEFAULT_CFG, kernel="SRBMiner-MULTI", kernel_dir=self.tmp.name,
+                        server="", token="test-token", check_other_miners=False)
+        self.engines = []
+        for name in ("log_write", "run_hidden", "http_json", "http_get_bytes",
+                     "http_download", "popen_hidden", "ensure_kernel"):
+            patcher = patch.object(mc, name)
+            obj = patcher.start()
+            self.addCleanup(patcher.stop)
+            setattr(self, name, obj)
+            if name not in ("log_write", "run_hidden"):
+                obj.side_effect = AssertionError("unexpected external operation: " + name)
+        self.addCleanup(self.clean_engines)
+
+    def clean_engines(self):
+        for engine in self.engines:
+            if isinstance(engine.proc, FakeProcess):
+                engine.proc.stubborn = False
+            engine.shutdown(timeout=1)
+
+    def engine(self, active=False, real_workers=False):
+        engine = mc.MiningEngine(self.cfg, queue.Queue())
+        self.engines.append(engine)
+        engine._run_requested = active
+        if not real_workers:
+            engine._ensure_threads = Mock()
+        return engine
+
+    def workers(self, engine):
+        run_entered, poll_entered = threading.Event(), threading.Event()
+
+        def run():
+            run_entered.set()
+            engine.stop_flag.wait()
+
+        def poll():
+            poll_entered.set()
+            engine.stop_flag.wait()
+
+        engine._run, engine._poll_cmds = Mock(side_effect=run), Mock(side_effect=poll)
+        return run_entered, poll_entered
+
+    def allow_install(self, side_effect=None):
+        self.ensure_kernel.side_effect = side_effect
+        self.ensure_kernel.return_value = (None, "v9.9")
+
+
+class TestKernelMaintenance(EngineCase):
+    def test_failed_extraction_restores_previous_executable(self):
+        raw = b"fake archive for extraction fault injection"
+        manifest = {"kernels": {"srbminer": {
+            "version": "9.9", "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}}}
+        exe = Path(mc.kernel_dir_for("SRBMiner-MULTI", self.tmp.name)) / "SRBMiner-MULTI.exe"
+        exe.parent.mkdir(parents=True)
+        mc.save_kernel_version("SRBMiner-MULTI", self.tmp.name, "1.0")
+        self.http_get_bytes.side_effect = None
+        self.http_get_bytes.return_value = raw
+        for failure in ("disk full", OSError("file locked"), None):
+            with self.subTest(failure=failure):
+                exe.write_bytes(b"previous executable")
+                with patch.object(mc, "extract_kernel_zip", return_value=failure,
+                                  side_effect=failure if isinstance(failure, Exception) else None):
+                    err, _ = REAL_ENSURE_KERNEL("SRBMiner-MULTI", self.tmp.name,
+                                               "http://unused.invalid", "test", force=True,
+                                               manifest=manifest)
+                self.assertIsNotNone(err)
+                self.assertEqual(exe.read_bytes(), b"previous executable")
+                self.assertEqual(mc.kernel_local_version("SRBMiner-MULTI", self.tmp.name), "1.0")
+
+    def test_rollback_cannot_replace_files_during_an_install(self):
+        engine = self.engine()
+        proc = engine.proc = FakeProcess()
+        proc.returncode = 1
+        engine._proc_cfg_ver = engine._cfg_ver
+        exe = Path(mc.kernel_dir_for("SRBMiner-MULTI", self.tmp.name)) / "SRBMiner-MULTI.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"new")
+        Path(str(exe) + ".old").write_bytes(b"old")
+        with engine._maintenance_lock:
+            self.assertFalse(engine._rollback_kernel(proc))
+        self.assertEqual(exe.read_bytes(), b"new")
+        self.assertTrue(engine._rollback_kernel(proc))
+        self.assertEqual(exe.read_bytes(), b"old")
+
+    def test_switch_errors_restore_running_intent_and_old_configuration(self):
+        for failure in (("download interrupted", ""), RuntimeError("disk unavailable")):
+            with self.subTest(failure=failure):
+                engine = self.engine(active=True)
+                old_cfg = dict(engine.cfg)
+                engine.proc = FakeProcess()
+                self.allow_install(failure if isinstance(failure, Exception) else None)
+                if isinstance(failure, tuple):
+                    self.ensure_kernel.return_value = failure
+                ok, _ = engine._handle_cmd("set_kernel", {"kernel": "BzMiner"})
+                self.assertFalse(ok)
+                self.assertEqual(engine.cfg, old_cfg)
+                self.assertFalse(engine.remote_stop)
+                self.assertFalse(engine._maintenance.is_set())
+                engine._ensure_threads.assert_called_once()
+
+    def test_success_commits_kernel_directory_and_version_before_resume(self):
+        engine = self.engine(active=True)
+        self.allow_install()
+        persisted = []
+        engine.persist = lambda: persisted.append(dict(engine.cfg))
+        ok, _ = engine.install_kernel("BzMiner", settings={"kernel_dir": self.tmp.name + "/new"})
+        self.assertTrue(ok)
+        self.assertEqual(engine.cfg["kernel"], "BzMiner")
+        self.assertEqual(engine.cfg["kernel_dir"], self.tmp.name + "/new")
+        self.assertEqual(engine.kernel_ver, "v9.9")
+        self.assertEqual(persisted[0]["kernel"], "BzMiner")
+        engine._ensure_threads.assert_called_once()
+
+    def test_install_preserves_local_stop_remote_stop_and_game_pause(self):
+        for mode in ("idle", "local", "remote", "game"):
+            for failure in (False, True):
+                with self.subTest(mode=mode, failure=failure):
+                    engine = self.engine(active=mode != "idle")
+                    if mode == "local":
+                        engine.stop_flag.set()
+                        engine._run_requested = False
+                    engine.remote_stop = mode == "remote"
+                    engine.paused = mode == "game"
+                    self.allow_install()
+                    if failure:
+                        self.ensure_kernel.return_value = ("failed", "")
+                    engine._handle_cmd("update_kernel")
+                    self.assertEqual(engine.remote_stop, mode == "remote")
+                    self.assertEqual(engine.paused, mode == "game")
+                    self.assertEqual(engine.stop_flag.is_set(), mode == "local")
+                    if mode != "game":
+                        engine._ensure_threads.assert_not_called()
+
+    def test_install_blocks_spawn_duplicate_install_start_and_revive(self):
+        engine = self.engine(active=True)
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def install(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return None, "v9.9"
+
+        self.allow_install(install)
+        result = []
+        thread = threading.Thread(target=lambda: result.append(engine.install_kernel("BzMiner")))
+        thread.start()
+        self.assertTrue(entered.wait(1))
+        try:
+            self.assertIsNone(engine._launch_miner())
+            self.assertFalse(engine.install_kernel("WildRig")[0])
+            self.assertFalse(engine.start(self.cfg))
+            self.assertFalse(engine.revive())
+            self.assertEqual(self.ensure_kernel.call_count, 1)
+        finally:
+            release.set()
+            thread.join(3)
+        self.assertTrue(result[0][0])
+        self.assertFalse(engine._maintenance.is_set())
+        self.popen_hidden.assert_not_called()
+
+    def test_stop_during_install_is_not_undone_on_completion(self):
+        for command in ("local", "remote"):
+            with self.subTest(command=command):
+                engine = self.engine(active=True)
+
+                def install(*args, **kwargs):
+                    if command == "local":
+                        engine.stop()
+                    else:
+                        engine._handle_cmd("stop_miner")
+                    return None, "v9.9"
+
+                self.allow_install(install)
+                self.assertTrue(engine.install_kernel("BzMiner")[0])
+                engine._ensure_threads.assert_not_called()
+                self.assertIsNone(engine._launch_miner())
+
+    def test_unstoppable_process_prevents_file_replacement(self):
+        engine = self.engine(active=True)
+        proc = engine.proc = FakeProcess(stubborn=True)
+        self.assertFalse(engine.install_kernel("BzMiner")[0])
+        self.assertIs(engine.proc, proc)
+        self.ensure_kernel.assert_not_called()
+        self.assertIsNone(engine._launch_miner())
+        self.popen_hidden.assert_not_called()
+
+    def test_startup_download_must_pass_second_command_validation(self):
+        engine = self.engine()
+        self.allow_install()
+        with patch.object(mc, "build_cmd", side_effect=[ValueError("未找到内核"),
+                                                       ValueError("仍缺少入口")]):
+            engine._run()
+        self.assertEqual(engine.state, "error")
+        self.assertIn("仍缺少入口", engine.q.get_nowait()["msg"])
+        self.popen_hidden.assert_not_called()
+
+    def test_startup_exception_is_reported(self):
+        engine = self.engine()
+        self.allow_install(RuntimeError("disk failure"))
+        with patch.object(mc, "build_cmd", side_effect=ValueError("未找到内核")):
+            engine._run()
+        self.assertEqual(engine.state, "error")
+        self.assertIn("disk failure", engine.q.get_nowait()["msg"])
+
+
+class TestThreadLifecycle(EngineCase):
+    def test_real_run_circuit_breaks_then_accepts_explicit_restart(self):
+        engine = self.engine(active=True)
+
+        def exited_process(*args, **kwargs):
+            proc = FakeProcess()
+            proc.returncode = 1
+            return proc
+
+        self.popen_hidden.side_effect = exited_process
+        with patch.object(mc, "build_cmd", return_value=(self.tmp.name + "/miner.exe", [])), \
+                patch.object(mc, "query_gpus", return_value=[]), \
+                patch.object(mc, "poll_miner_api", return_value={}) as poll, \
+                patch.object(mc, "estimate_income", return_value=None), \
+                patch.object(engine.stop_flag, "wait", side_effect=[False] * 30):
+            engine._run()
+            self.assertEqual(engine.state, "error")
+            self.assertEqual(self.popen_hidden.call_count, 6)
+            self.assertTrue(engine.revive())
+            self.popen_hidden.side_effect = lambda *args, **kwargs: FakeProcess()
+
+            def stop_after_metrics(*args):
+                engine.stop_flag.set()
+                return {}
+
+            poll.side_effect = stop_after_metrics
+            engine._run()
+        self.assertEqual(self.popen_hidden.call_count, 7)
+        self.assertEqual(engine.state, "stopped")
+        self.assertIsNone(engine.proc)
+
+    def test_live_poll_thread_does_not_prevent_supervisor_recovery(self):
+        for action in ("revive", "start"):
+            with self.subTest(action=action):
+                engine = self.engine(real_workers=True)
+                _, poll_entered = self.workers(engine)
+                engine._run = Mock()  # 模拟启动失败/熔断导致监督线程退出
+                self.assertTrue(engine.start(self.cfg))
+                first = engine._threads[0]
+                self.assertTrue(poll_entered.wait(1))
+                first.join(1)
+                self.assertFalse(first.is_alive())
+                poll = engine._poll_thread
+                entered, _ = self.workers(engine)
+                ok = engine.revive() if action == "revive" else engine.start(self.cfg)
+                self.assertTrue(ok)
+                self.assertTrue(entered.wait(1))
+                self.assertIs(engine._poll_thread, poll)
+                self.assertTrue(engine.supervisor_alive())
+
+    def test_duplicate_start_does_not_change_config_or_create_threads(self):
+        engine = self.engine(real_workers=True)
+        entered, _ = self.workers(engine)
+        self.assertTrue(engine.start(self.cfg))
+        self.assertTrue(entered.wait(1))
+        self.assertFalse(engine.start(dict(self.cfg, kernel="BzMiner")))
+        self.assertEqual(engine.cfg["kernel"], "SRBMiner-MULTI")
+        self.assertEqual(engine._run.call_count, 1)
+
+    def test_simultaneous_start_creates_one_supervisor(self):
+        engine = self.engine(real_workers=True)
+        entered, _ = self.workers(engine)
+        gate = threading.Barrier(3)
+        results = []
+
+        def start():
+            gate.wait()
+            results.append(engine.start(self.cfg))
+
+        threads = [threading.Thread(target=start) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        gate.wait()
+        for thread in threads:
+            thread.join(2)
+        self.assertCountEqual(results, [True, False])
+        self.assertTrue(entered.wait(1))
+        self.assertEqual(engine._run.call_count, 1)
+
+    def test_recovery_arriving_while_supervisor_exits_is_not_lost(self):
+        engine = self.engine(real_workers=True)
+        first, release, recovered = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        self.workers(engine)
+
+        def run():
+            if not first.is_set():
+                first.set()
+                release.wait(3)
+            else:
+                recovered.set()
+                engine.stop_flag.wait()
+
+        engine._run = run
+        self.assertTrue(engine.start(self.cfg))
+        self.assertTrue(first.wait(1))
+        self.assertTrue(engine.revive())
+        release.set()
+        self.assertTrue(recovered.wait(1))
+
+    def test_restart_waits_for_old_workers_and_stop_cleanup(self):
+        engine = self.engine()
+        engine.stop_flag.set()
+        engine._threads = [SimpleNamespace(is_alive=lambda: True)]
+        self.assertFalse(engine.start(self.cfg))
+        self.assertFalse(engine.revive())
+        self.assertTrue(engine.stop_flag.is_set())
+        engine._threads = []
+        engine._stop_thread = SimpleNamespace(is_alive=lambda: True)
+        self.assertFalse(engine.start(self.cfg))
+        engine._stop_thread = None
+
+
+class TestProcessLifecycle(EngineCase):
+    def test_local_stop_reports_process_failure_even_without_supervisor(self):
+        engine = self.engine(active=True)
+        engine.proc = FakeProcess(stubborn=True)
+        engine.stop()
+        engine._stop_thread.join(1)
+        self.assertEqual(engine.state, "error")
+        self.assertEqual(engine.q.get_nowait()["event"], "error")
+
+    def test_failed_kill_keeps_reference_and_shutdown_reports_failure(self):
+        engine = self.engine(active=True)
+        proc = engine.proc = FakeProcess(stubborn=True)
+        self.assertFalse(engine._kill())
+        self.assertIs(engine.proc, proc)
+        self.assertFalse(proc.stdout.closed)
+        self.assertFalse(engine.shutdown(timeout=0))
+        self.assertEqual(engine.state, "error")
+        self.assertIs(engine.proc, proc)
+        self.assertFalse(engine.start(self.cfg))
+
+    def test_successful_kill_clears_reference_and_is_repeatable(self):
+        engine = self.engine()
+        proc = engine.proc = FakeProcess()
+        self.assertTrue(engine._kill())
+        self.assertIsNone(engine.proc)
+        self.assertIsNotNone(proc.poll())
+        self.assertTrue(engine._kill())
+
+    def test_spawn_waits_for_kill_and_does_not_overlap_resistant_process(self):
+        engine = self.engine(active=True)
+        proc = engine.proc = FakeProcess(stubborn=True)
+        terminating, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def terminate():
+            terminating.set()
+            release.wait(3)
+
+        proc.terminate = terminate
+        killer = threading.Thread(target=engine._kill)
+        launcher = threading.Thread(target=engine._launch_miner)
+        killer.start()
+        self.assertTrue(terminating.wait(1))
+        launcher.start()
+        try:
+            self.popen_hidden.assert_not_called()
+        finally:
+            release.set()
+            killer.join(2)
+            launcher.join(2)
+        self.assertIs(engine.proc, proc)
+        self.popen_hidden.assert_not_called()
+
+    def test_spawn_uses_current_config_and_honors_all_holds(self):
+        engine = self.engine(active=True)
+        engine.cfg["kernel"] = "BzMiner"
+        for hold in ("remote_stop", "paused", "_maintenance", "stop_flag"):
+            with self.subTest(hold=hold):
+                field = getattr(engine, hold)
+                if isinstance(field, threading.Event):
+                    field.set()
+                else:
+                    setattr(engine, hold, True)
+                self.assertIsNone(engine._launch_miner())
+                if isinstance(field, threading.Event):
+                    field.clear()
+                else:
+                    setattr(engine, hold, False)
+        self.popen_hidden.side_effect = None
+        self.popen_hidden.return_value = FakeProcess()
+        with patch.object(mc, "build_cmd", return_value=(self.tmp.name + "/miner.exe", [])) as build:
+            self.assertEqual(engine._launch_miner(), "BzMiner")
+            self.assertEqual(engine.state, "running")
+            self.assertEqual(build.call_args.args[0], "BzMiner")
+            self.assertIsNone(engine._launch_miner())
+        self.assertEqual(self.popen_hidden.call_count, 1)
+
+
+class TestGuiAndWatcher(EngineCase):
+    def test_engine_persistence_keeps_gui_account_changes(self):
+        engine = self.engine()
+        engine.cfg["kernel"] = "BzMiner"
+        saved = Mock(return_value=True)
+        namespace = dict(vars(mc), engine=engine, cfg=dict(self.cfg, user_token="new-login"),
+                         save_config=saved, q=queue.Queue())
+        node = next(n for n in GUI.body if function("persist_engine_cfg")(n))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<GUI persist>", "exec"), namespace)
+        namespace["persist_engine_cfg"]()
+        snapshot = saved.call_args.args[0]
+        self.assertEqual(snapshot["kernel"], "BzMiner")
+        self.assertEqual(snapshot["user_token"], "new-login")
+
+    def test_copied_install_logs_after_logger_initialization(self):
+        namespace = dict(vars(mc), cfg=dict(self.cfg), ensure_machine_identity=Mock(return_value=True))
+        state = gui_fragment(assigned("identity_reset"), function("clear_log"), namespace)
+        self.assertTrue(state["identity_reset"])
+        self.assertEqual(len(state["log_buf"]), 1)
+        self.assertIn("从别的矿机复制", state["log_buf"][0]["msg"])
+
+    def test_gui_watcher_getter_is_zero_argument_and_returns_independent_snapshot(self):
+        engine = self.engine()
+        start_watcher = Mock()
+        timer = Mock()
+        namespace = dict(vars(mc), current_cfg=lambda: dict(self.cfg), quitting=[False],
+                         engine=engine, q=queue.Queue(), start_update_watcher=start_watcher,
+                         threading=SimpleNamespace(Lock=threading.Lock, Timer=timer))
+        state = gui_fragment(assigned("watcher_cfg"), lambda n: isinstance(n, ast.While), namespace)
+        getter = start_watcher.call_args.args[0]
+        snapshot = getter()
+        snapshot["server"] = "changed"
+        self.assertEqual(getter()["server"], "")
+        self.cfg["server"] = "http://new.invalid"
+        state["_sync_watcher_cfg"]()
+        self.assertEqual(getter()["server"], "http://new.invalid")
+        self.assertEqual(start_watcher.call_args.kwargs["update_client"], engine.update_client)
+
+    def watcher_once(self, getter, emit=None, update_client=None):
+        class EndLoop(BaseException):
+            pass
+
+        with patch.object(mc.threading, "Thread") as thread, \
+                patch.object(mc.time, "sleep", side_effect=[None, EndLoop]):
+            mc.start_update_watcher(getter, emit=emit, update_client=update_client)
+            loop = thread.call_args.kwargs["target"]
+            with self.assertRaises(EndLoop):
+                loop()
+
+    def test_watcher_checks_and_calls_coordinated_update(self):
+        latest = {"ok": True, "version": "9.9"}
+        update = Mock(return_value=(False, "simulated failure"))
+        with patch.object(mc, "client_update_status", return_value=(True, "", latest)) as status:
+            self.watcher_once(lambda: {"server": "http://unused.invalid"}, update_client=update)
+        status.assert_called_once()
+        update.assert_called_once_with("http://unused.invalid", latest, emit=None)
+
+    def test_watcher_callback_error_is_visible(self):
+        emit = Mock()
+        self.watcher_once(Mock(side_effect=RuntimeError("snapshot failed")), emit=emit)
+        self.assertIn("snapshot failed", self.log_write.call_args.args[0])
+        self.assertIn("snapshot failed", emit.call_args.kwargs["msg"])
+
+    def test_gui_install_uses_coordinated_maintenance_without_early_selection(self):
+        engine = self.engine()
+        engine.install_kernel = Mock(return_value=(False, "interrupted"))
+        select = Mock()
+        namespace = dict(vars(mc), engine=engine, S={"fields": {"kernel_dir": self.tmp.name}},
+                         latest_meta={}, kernel_installed=lambda *args: (False, "", ""),
+                         append_log=Mock(), push=Mock(), q=queue.Queue(),
+                         current_cfg=lambda: dict(self.cfg), select_kernel=select)
+        node = next(n for n in GUI.body if function("do_kernel_action")(n))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<GUI action>", "exec"), namespace)
+        with patch.object(mc.threading, "Thread") as thread:
+            namespace["do_kernel_action"]("BzMiner")
+            thread.call_args.kwargs["target"]()
+        select.assert_not_called()
+        engine.install_kernel.assert_called_once_with("BzMiner", force=True, settings=self.cfg)
+
+
+class TestClientReplacement(EngineCase):
+    def test_client_update_failure_releases_hold_success_retains_it(self):
+        for success in (False, True):
+            with self.subTest(success=success):
+                engine = self.engine(active=True)
+                engine.proc = FakeProcess()
+
+                def apply(*args, before_exit, **kwargs):
+                    self.assertFalse(engine._maintenance.is_set())  # 下载阶段不暂停挖矿
+                    self.assertTrue(before_exit())
+                    self.assertTrue(engine._maintenance.is_set())
+                    self.assertIsNone(engine._launch_miner())
+                    return success, "result"
+
+                with patch.object(mc, "apply_client_update", side_effect=apply):
+                    self.assertEqual(engine.update_client("unused", {})[0], success)
+                self.assertEqual(engine._maintenance.is_set(), success)
+                self.assertEqual(engine._ensure_threads.call_count, 0 if success else 1)
+
+    def test_client_update_exception_restores_hold_without_overriding_stop(self):
+        engine = self.engine(active=True)
+
+        def apply(*args, before_exit, **kwargs):
+            before_exit()
+            engine._handle_cmd("stop_miner")
+            raise RuntimeError("failed replacement")
+
+        with patch.object(mc, "apply_client_update", side_effect=apply):
+            with self.assertRaises(RuntimeError):
+                engine.update_client("unused", {})
+        self.assertFalse(engine._maintenance.is_set())
+        self.assertTrue(engine.remote_stop)
+        engine._ensure_threads.assert_not_called()
+
+    def test_actual_updater_aborts_if_stop_fails_or_raises(self):
+        payload = b"test build, never executable"
+        exe = str(Path(self.tmp.name) / "client.exe")
+        latest = {"signed": True, "sha256": hashlib.sha256(payload).hexdigest(),
+                  "version": "99.0"}
+
+        def download(url, path, **kwargs):
+            Path(path).write_bytes(payload)
+            return len(payload)
+
+        self.http_download.side_effect = download
+        with patch.object(mc, "EXE_PATH", exe), \
+                patch.object(mc, "_UPDATE_LOCK_FILE", str(Path(self.tmp.name) / "update.lock")):
+            for callback in (Mock(return_value=False), Mock(side_effect=OSError("busy"))):
+                ok, _ = mc.apply_client_update("http://unused.invalid", latest, before_exit=callback)
+                self.assertFalse(ok)
+                self.assertFalse(Path(mc._UPDATE_LOCK_FILE).exists())
+        self.popen_hidden.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

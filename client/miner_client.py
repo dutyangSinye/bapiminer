@@ -119,7 +119,7 @@ def save_config(cfg):
         return False
 
 # 发版时与 BaPiMiner.spec 的 version 一起改：中控端也用 data/client_release.json 里的同值
-CLIENT_VERSION = "1.13.0.18"
+CLIENT_VERSION = "1.13.0.19"
 EXE_PATH = sys.executable if getattr(sys, "frozen", False) else ""
 
 # ---------------------------------------------------------------- 升级链路信任根
@@ -1972,9 +1972,12 @@ def apply_client_update(server, latest, emit=None, before_exit=None):
     log("🔄 新版本 %s 校验通过，正在替换并重启…" % (latest.get("version") or ""))
     if before_exit:
         try:
-            before_exit()
-        except Exception:  # noqa: BLE001
-            pass
+            if before_exit() is False:
+                _update_lock_release()
+                return False, "矿工进程未能结束，已取消客户端替换"
+        except Exception as e:  # noqa: BLE001
+            _update_lock_release()
+            return False, "停止矿工失败，已取消客户端替换：%s" % e
     try:
         # 自替换（v1.11.2.5 起）：不再用 bat 在磁盘上倒腾文件——那个机制的
         # 「start 一个刚被换入的 exe」环节反复触发 Failed to load Python DLL。
@@ -1996,7 +1999,7 @@ def apply_client_update(server, latest, emit=None, before_exit=None):
     return True, "正在重启到 %s" % (latest.get("version") or "新版本")
 
 
-def start_update_watcher(get_cfg, emit=None, stop_miner=None):
+def start_update_watcher(get_cfg, emit=None, stop_miner=None, update_client=None):
     """后台看门狗：启动 40 秒查一次版本，之后每 6 小时一次；有新版就静默替换重启。"""
     def loop():
         time.sleep(40)
@@ -2009,8 +2012,11 @@ def start_update_watcher(get_cfg, emit=None, stop_miner=None):
                         if emit:
                             emit(event="log", msg="发现新版本客户端 %s，开始静默升级…"
                                  % (latest.get("version") or ""))
-                        ok, note = apply_client_update(cfg["server"], latest,
-                                                       emit=emit, before_exit=stop_miner)
+                        if update_client:
+                            ok, note = update_client(cfg["server"], latest, emit=emit)
+                        else:
+                            ok, note = apply_client_update(cfg["server"], latest,
+                                                           emit=emit, before_exit=stop_miner)
                         if emit:
                             emit(event="log", msg=("✅ " if ok else "⚠ 升级跳过：") + note)
                         if ok:
@@ -2026,8 +2032,11 @@ def start_update_watcher(get_cfg, emit=None, stop_miner=None):
                     elif emit and not latest.get("ok"):
                         # 清单缺失/验签失败是「全群静默停更」最常见的原因，必须让人看见
                         emit(event="log", msg="⚠ 升级检查未通过：%s" % latest.get("error"))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                msg = "自动升级检查异常：%s" % e
+                log_write(msg)
+                if emit:
+                    emit(event="log", msg=msg)
             time.sleep(6 * 3600)
 
     t = threading.Thread(target=loop, daemon=True)
@@ -2178,6 +2187,15 @@ def ensure_kernel(kernel_key, kernel_dir, server, token, emit=None, rig_name="",
     want_ver = str(entry.get("version") or "")
     want_file = str(entry.get("file") or "")
     want_size = int(entry.get("size") or 0)
+    backed_up = False
+
+    def restore_previous(error):
+        if backed_up:
+            try:
+                os.replace(exe_path + ".old", exe_path)
+            except OSError as restore_error:
+                return "%s；恢复旧内核失败：%s" % (error, restore_error)
+        return error
 
     try:
         os.makedirs(kdir, exist_ok=True)
@@ -2225,13 +2243,14 @@ def ensure_kernel(kernel_key, kernel_dir, server, token, emit=None, rig_name="",
         if force and os.path.isfile(exe_path):
             try:
                 os.replace(exe_path, exe_path + ".old")   # 允许改名运行中的 exe
-            except OSError:
-                pass
+                backed_up = True
+            except OSError as e:
+                return "无法备份旧内核，已取消覆盖：%s" % e, cur_ver
         err = extract_kernel_zip(io.BytesIO(raw), kernel_dir, k["exe"], dest_dir=kdir)
         if err:
-            return err, cur_ver
+            return restore_previous(err), cur_ver
         if not os.path.isfile(exe_path):
-            return "下载解压后仍缺少 %s" % k["exe"], cur_ver
+            return restore_previous("下载解压后仍缺少 %s" % k["exe"]), cur_ver
         # 保留 <exe>.old：新内核若起不来，引擎会自动回滚到它（见 _run 的熔断分支）。
         # 下次升级时会被新的 .old 覆盖，不需要额外清理。
         # 版本号取签名清单里的，不取响应头
@@ -2241,7 +2260,7 @@ def ensure_kernel(kernel_key, kernel_dir, server, token, emit=None, rig_name="",
                 ("（%s → %s）" % (cur_ver or "未记录", want_ver)) if want_ver else ""))
         return None, want_ver or cur_ver
     except Exception as e:  # noqa: BLE001
-        msg = str(e)
+        msg = restore_previous(str(e))
         if "401" in msg or "Unauthorized" in msg:
             # 内核下载也要自愈：换新接入码后立刻重试一次，
             # 否则会卡在「401 → 重试 → 401」的死循环里（实测每秒一次刷屏）
@@ -2372,7 +2391,10 @@ class MiningEngine:
         self.cfg = dict(cfg)
         self.q = ui_queue
         self.proc = None
-        self._proc_lock = threading.Lock()   # UI 线程与引擎线程可能同时 _kill
+        self._proc_lock = threading.RLock()  # 终止、启动和维护标志使用同一把锁
+        self._lifecycle_lock = threading.RLock()
+        self._maintenance_lock = threading.Lock()
+        self._maintenance = threading.Event()
         self.stop_flag = threading.Event()
         self.state = "stopped"       # stopped/starting/running/error
         self.paused = False          # 游戏模式：检测到游戏进程，暂停挖矿让卡
@@ -2384,6 +2406,11 @@ class MiningEngine:
         self.persist = None          # 配置落盘回调（GUI 注入；测试环境可为 None）
         self.on_server = None        # 中控地址变更回调（set_server 命令用）
         self._threads = []
+        self._run_thread = None
+        self._poll_thread = None
+        self._stop_thread = None
+        self._run_requested = False
+        self._restart_generation = 0
         self.starts = 0
         self.stats = {"ths": 0.0, "accepted": 0, "rejected": 0, "uptime": None,
                       "income": None, "income_rate": 0.0, "income_cny": 0.0, "wallet": None,
@@ -2422,38 +2449,80 @@ class MiningEngine:
                   msg="↻ 接入码被中控拒绝，已自动重新注册本机身份：%s（无需手动重置）" % name)
         return True
     def start(self, cfg):
-        """启动引擎线程。已在运行则只更新配置 —— 重复点击「开始」不会再起一个矿工。"""
-        self.cfg = dict(cfg)
-        alive = [t for t in self._threads if t.is_alive()]
-        if alive and not self.stop_flag.is_set():
-            return False
-        if alive:
-            # 刚点过停止：先让旧线程收尾，否则两个引擎会各拉一个矿工抢卡
-            self.stop_flag.set()
-            for t in alive:
-                t.join(3)
-            if any(t.is_alive() for t in alive):
+        """开始一次挖矿会话；旧会话未收尾或维护中时拒绝重复启动。"""
+        with self._lifecycle_lock:
+            if self._maintenance.is_set():
                 return False
-        self._kill(wait=2)
-        self.stop_flag.clear()
-        self.remote_stop = False     # 本地点「开始」是明确意图，解除远程停止态
-        self.paused = False
-        self.game_proc = None
-        self._threads = [
-            threading.Thread(target=self._run, daemon=True),
-            threading.Thread(target=self._poll_cmds, daemon=True),
-        ]
-        for t in self._threads:
-            t.start()
-        return True
+            if self._stop_thread and self._stop_thread.is_alive():
+                return False
+            if self.supervisor_alive() and not self.stop_flag.is_set():
+                return False
+            # 不清除仍被旧线程使用的退出信号，否则旧监督线程会重新启动矿工。
+            if self.stop_flag.is_set() and any(t.is_alive() for t in self._threads):
+                return False
+            with self._proc_lock:
+                if self._maintenance.is_set():
+                    return False
+                if not self._kill(wait=2):
+                    self.state = "error"
+                    return False
+                self.cfg = dict(cfg)
+                self._cfg_ver += 1
+                self.stop_flag.clear()
+                self.remote_stop = False
+                self._run_requested = True
+                self._fast_fails = 0
+                self._restart_generation += 1
+                self.state = "starting"
+            self._ensure_threads()
+            return True
+
+    def supervisor_alive(self):
+        return bool(self._run_thread and self._run_thread.is_alive())
+
+    def _ensure_threads(self):
+        """调用者持有生命周期锁；轮询线程的存活不能代替监督线程。"""
+        if not self.supervisor_alive():
+            self._run_thread = threading.Thread(target=self._supervise, daemon=True,
+                                                name="miner-supervisor")
+            self._run_thread.start()
+        if not self._poll_thread or not self._poll_thread.is_alive():
+            self._poll_thread = threading.Thread(target=self._poll_cmds, daemon=True,
+                                                 name="miner-commands")
+            self._poll_thread.start()
+        self._threads = [self._run_thread, self._poll_thread]
+
+    def _supervise(self):
+        while True:
+            with self._lifecycle_lock:
+                generation = self._restart_generation
+            try:
+                self._run()
+            except Exception as e:  # noqa: BLE001
+                self.state = "error"
+                log_write("监督线程异常: %s" % e)
+                self.emit(event="error", msg="挖矿引擎异常：%s" % e)
+            with self._lifecycle_lock:
+                # 恢复请求可能恰好落在旧线程返回之前，必须在退出交接处再检查。
+                if (generation == self._restart_generation or self.stop_flag.is_set()
+                        or not self._run_requested or self.remote_stop):
+                    self._run_thread = None
+                    return
 
     def stop(self):
         """用户点停止 / 托盘停止：立刻结束矿工，不必等引擎下一轮循环。"""
-        self.stop_flag.set()
-        try:
-            threading.Thread(target=self._kill, kwargs={"wait": 2}, daemon=True).start()
-        except Exception:  # noqa: BLE001
-            pass
+        with self._lifecycle_lock:
+            self._run_requested = False
+            self.stop_flag.set()
+            if not self._stop_thread or not self._stop_thread.is_alive():
+                self._stop_thread = threading.Thread(target=self._stop_process,
+                                                      daemon=True, name="miner-stop")
+                self._stop_thread.start()
+
+    def _stop_process(self):
+        if not self._kill(wait=2):
+            self.state = "error"
+            self.emit(event="error", msg="矿工进程未能结束，请重试停止")
 
     def _poll_cmds(self):
         """轮询中控命令队列（30 秒一轮），支持远程游戏模式开关 / 停止启动矿工 /
@@ -2517,47 +2586,19 @@ class MiningEngine:
             self.emit(event="gamemode", enabled=True)
             return True, "游戏模式已开启"
         if cmd == "stop_miner":
-            self.remote_stop = True
-            self._kill()
+            with self._proc_lock:
+                self.remote_stop = True
+            if not self._kill():
+                return False, "矿工进程未能结束，请重试停止"
             self.emit(event="log", msg="中控远程停止挖矿")
             return True, "已停止矿工"
         if cmd == "start_miner":
-            self.remote_stop = False
-            self.paused = False
-            self.revive("中控远程启动")
+            if not self.revive("中控远程启动"):
+                return False, "暂未恢复：客户端已停止、正在维护或旧进程尚未退出"
             self.emit(event="log", msg="中控远程启动挖矿")
             return True, "已恢复矿工"
         if cmd == "update_kernel":
-            old_v = kernel_local_version(self.cfg["kernel"], self.cfg["kernel_dir"])
-            # 先停矿工：Windows 下运行中的 exe 虽可改名，但文件替换仍可能被锁。
-            # remote_stop 让主循环在升级期间别把矿工拉起来（否则解压会 WinError 32）。
-            self.remote_stop = True
-            self._kill()
-            time.sleep(1.5)
-            try:
-                err, new_v = ensure_kernel(self.cfg["kernel"], self.cfg["kernel_dir"],
-                                           self.cfg.get("server"), self.cfg.get("token"),
-                                           emit=self.emit,
-                                           rig_name=self.cfg.get("rig_name") or "",
-                                           force=True, cfg=self.cfg)
-            except Exception as e:  # noqa: BLE001  任何异常都不能把矿工锁在停止态
-                err, new_v = "内核更新异常：%s" % str(e)[:120], old_v
-            finally:
-                self.remote_stop = False
-            if err:
-                self.emit(event="log", msg="✕ 内核更新失败：%s" % err)
-                self.revive("内核更新失败后")   # 别把矿工停在已停状态
-                return False, err
-            self.revive("内核更新后")
-            self._kernel_swapped_at = time.time()   # 供「起不来就回滚」判断
-            log_write("内核已更新到 %s（备份 %s.old 可用于回滚）"
-                      % (new_v or "?", self.cfg["kernel"]))
-            self.emit(event="kernel", version=new_v)
-            self.kernel_ver = new_v or old_v
-            if new_v and new_v == old_v:
-                return True, "已是最新内核 %s（矿工已用该版本重启）" % new_v
-            return True, "内核已更新 %s → %s，矿工重启中" % (
-                old_v or "未记录", new_v or "未知")
+            return self.install_kernel(self.cfg["kernel"], force=True)
         if cmd == "update_client":
             srv = self.cfg.get("server") or ""
             need, _local, latest = client_update_status(srv)
@@ -2566,8 +2607,7 @@ class MiningEngine:
             if not need:
                 return True, "客户端已是最新（v%s，签名版本 v%s）" % (
                     CLIENT_VERSION, latest.get("version") or "?")
-            ok, note = apply_client_update(srv, latest, emit=self.emit,
-                                           before_exit=self._kill)
+            ok, note = self.update_client(srv, latest, emit=self.emit)
             if ok:
                 # 先让调用方把回执发出去，再退出，替换脚本会拉起新版本
                 threading.Thread(
@@ -2596,25 +2636,7 @@ class MiningEngine:
                 return False, "未知内核: %s（可用：%s）" % (key, "、".join(KERNELS))
             if key == self.cfg.get("kernel"):
                 return True, "已在使用内核 %s" % KERNELS[key]["label"]
-            self.remote_stop = True      # 切换期间别让主循环拉起矿工
-            self._kill()
-            time.sleep(1.0)
-            err, new_v = ensure_kernel(key, self.cfg.get("kernel_dir") or "",
-                                       self.cfg.get("server"), self.cfg.get("token"),
-                                       emit=self.emit, rig_name=self.cfg.get("rig_name") or "",
-                                       cfg=self.cfg)
-            if err:
-                return False, "内核 %s 不可用：%s" % (KERNELS[key]["label"], err)
-            old = (KERNELS.get(self.cfg.get("kernel")) or {}).get("label") \
-                or self.cfg.get("kernel") or "未知"
-            self.cfg["kernel"] = key
-            self._persist_cfg()
-            self._cfg_ver += 1
-            self.revive("中控切换内核后")
-            self.emit(event="log", msg="🔧 中控切换内核：%s → %s（v%s），矿工重启中" % (
-                old, KERNELS[key]["label"], new_v or "?"))
-            self.emit(event="cfg_sync", kernel=key)
-            return True, "内核已切换为 %s，矿工重启中（约 1 分钟恢复）" % KERNELS[key]["label"]
+            return self.install_kernel(key)
         if cmd == "get_log":
             # 诊断用：把客户端日志尾部（含矿工 stdout/stderr）带回中控。
             # 同时回报文件路径/大小/mtime —— 之前拿到的是旧文件内容，
@@ -2643,7 +2665,8 @@ class MiningEngine:
             except OSError as e:
                 return False, "读取日志失败：%s" % e
         if cmd == "restart_miner":
-            self.revive("中控重启矿工")   # 连熔断一起清掉，否则可能拉不起来
+            if not self.revive("中控重启矿工"):
+                return False, "暂未重启：客户端已停止、正在维护或旧进程尚未退出"
             return True, "矿工已重启"
         if cmd == "set_display_name":
             # 中控远程改名（R6 / D6）：静默保存，不弹窗打断用户
@@ -2664,78 +2687,148 @@ class MiningEngine:
         return False, "未知命令: %s" % cmd
 
     def revive(self, why=""):
-        """让引擎回到可挖矿状态：清熔断计数、必要时重新拉起监督线程。
+        """明确的启动/重启命令；本地停止、游戏暂停和维护保护仍然有效。"""
+        with self._lifecycle_lock:
+            with self._proc_lock:
+                if self.stop_flag.is_set() or self._maintenance.is_set():
+                    return False
+                if not self._kill(wait=3):
+                    self.state = "error"
+                    return False
+                self.remote_stop = False
+                self._run_requested = True
+                self._fast_fails = 0
+                self._restart_generation += 1
+                self.state = "running" if self.supervisor_alive() else "starting"
+            self._ensure_threads()
+            self.emit(event="log", msg="已请求恢复挖矿（%s）" % (why or "手动恢复"))
+            return True
 
-        内核升级失败会连续「启动即退出」，熔断后 _run 直接 return、监督线程结束，
-        之后即使换了内核也不会自己恢复，只能人工点「开始挖矿」。
-        中控切内核 / 升级内核 / 重启矿工后都调用这里。
-        """
-        self._fast_fails = 0
-        self.remote_stop = False
+    def _finish_maintenance(self):
+        with self._lifecycle_lock:
+            with self._proc_lock:
+                self._maintenance.clear()
+                self._fast_fails = 0
+                self._restart_generation += 1
+            if self._run_requested and not self.stop_flag.is_set() and not self.remote_stop:
+                self._ensure_threads()
+
+    def install_kernel(self, key, force=False, settings=None):
+        """本地/远程内核操作共用入口：串行替换，成功才切配置，结束后恢复原意图。"""
+        if key not in KERNELS:
+            return False, "未知内核: %s" % key
+        if not self._maintenance_lock.acquire(blocking=False):
+            return False, "已有内核或客户端维护任务，请稍后重试"
+        entered = False
         try:
-            self.stop_flag.clear()
-        except Exception:  # noqa: BLE001
-            pass
+            with self._proc_lock:
+                if self._maintenance.is_set():
+                    return False, "客户端正在替换，请稍后重试"
+                self._maintenance.set()
+                entered = True
+                install_cfg = dict(self.cfg)
+                if settings:
+                    install_cfg.update({k: settings[k] for k in
+                                        ("kernel_dir", "server", "token", "rig_name")
+                                        if k in settings})
+            if not self._kill(wait=3):
+                return False, "旧矿工进程未能结束，已取消内核替换"
+            err, version = ensure_kernel(
+                key, install_cfg.get("kernel_dir") or "", install_cfg.get("server"),
+                install_cfg.get("token"), emit=self.emit,
+                rig_name=install_cfg.get("rig_name") or "", force=force, cfg=self.cfg)
+            if err:
+                return False, "内核操作失败：%s" % err
+            with self._proc_lock:
+                self.cfg.update(kernel=key, kernel_dir=install_cfg.get("kernel_dir") or "")
+                self._cfg_ver += 1
+                self.kernel_ver = version or kernel_local_version(key, self.cfg["kernel_dir"])
+                self._kernel_swapped_at = time.time() if force else 0
+            self._persist_cfg()
+            self.emit(event="cfg_sync", kernel=key, kernel_dir=self.cfg["kernel_dir"])
+            self.emit(event="kernel", version=self.kernel_ver)
+            return True, "%s 就绪（v%s），运行状态按操作前设置恢复" % (
+                KERNELS[key]["label"], self.kernel_ver or "未知")
+        except Exception as e:  # noqa: BLE001
+            log_write("内核维护异常: %s" % e)
+            return False, "内核操作异常：%s" % str(e)[:160]
+        finally:
+            # 先释放维护互斥锁，新监督线程才可以进行缺失文件检查。
+            self._maintenance_lock.release()
+            if entered:
+                self._finish_maintenance()
+
+    def update_client(self, server, latest, emit=None):
+        """下载时保持挖矿，替换前暂停；替换启动失败时恢复之前的运行意图。"""
+        if not self._maintenance_lock.acquire(blocking=False):
+            return False, "已有内核或客户端维护任务，请稍后重试"
+        ok = False
+        entered = False
+
+        def before_exit():
+            nonlocal entered
+            with self._proc_lock:
+                self._maintenance.set()
+                entered = True
+            return self._kill(wait=3)
+
         try:
-            self._kill(wait=3)
-        except Exception:  # noqa: BLE001
-            pass
-        alive_now = any(getattr(t, "is_alive", lambda: False)() for t in list(self._threads))
-        if not alive_now:
-            t = threading.Thread(target=self._run, daemon=True)
-            self._threads.append(t)
-            t.start()
-            self.emit(event="log", msg="引擎监督线程未在运行，已重新拉起（%s）"
-                      % (why or "手动恢复"))
-        if self.state == "error":
-            self.state = "stopped"
-        return True
+            if self._maintenance.is_set():
+                return False, "客户端正在替换，请稍后重试"
+            ok, note = apply_client_update(server, latest, emit=emit, before_exit=before_exit)
+            return ok, note
+        finally:
+            self._maintenance_lock.release()
+            if entered and not ok:
+                self._finish_maintenance()
 
     def _kill(self, wait=10):
         """结束矿工进程（幂等、可并发调用）。返回 True 表示确认已无残留。"""
         with self._proc_lock:
-            p, self.proc = self.proc, None
-        if p is None:
-            return True
-        pid = getattr(p, "pid", None)
-        if p.poll() is not None:
-            return True
-        try:
-            p.terminate()
-            p.wait(timeout=min(wait, 5))
-        except Exception:  # noqa: BLE001
-            pass
-        if p.poll() is None:
-            try:
-                p.kill()
-                p.wait(timeout=3)
-            except Exception:  # noqa: BLE001
-                pass
-        if p.poll() is None and pid:
-            # 最后兜底：连子进程树一起清掉，避免矿工残留继续占卡
-            try:
-                run_hidden(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=10)
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            if p.stdout:
-                p.stdout.close()
-        except Exception:  # noqa: BLE001
-            pass
-        alive = p.poll() is None
-        log_write("内核进程 PID %s %s" % (pid, "未能结束" if alive else "已结束"))
-        return not alive
+            p = self.proc
+            if p is None:
+                return True
+            pid = getattr(p, "pid", None)
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                    p.wait(timeout=min(wait, 5))
+                except Exception:  # noqa: BLE001
+                    pass
+            if p.poll() is None:
+                try:
+                    p.kill()
+                    p.wait(timeout=3)
+                except Exception:  # noqa: BLE001
+                    pass
+            if p.poll() is None and pid:
+                try:
+                    run_hidden(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=10)
+                    p.wait(timeout=1)
+                except Exception:  # noqa: BLE001
+                    pass
+            alive = p.poll() is None
+            if not alive:
+                self.proc = None
+            # stdout 由日志泵在 EOF 后关闭，避免在此阻塞于活进程的 readline 锁。
+            log_write("内核进程 PID %s %s" % (pid, "未能结束" if alive else "已结束"))
+            return not alive
 
     def shutdown(self, timeout=12):
         """真正退出程序时调用：停线程 → 杀矿工 → 再确认一次，保证内核不会留在后台。"""
-        self.stop_flag.set()
-        self.remote_stop = True
+        with self._lifecycle_lock:
+            self._run_requested = False
+            self.stop_flag.set()
+            self.remote_stop = True
         try:
             self._kill(wait=3)
         except Exception:  # noqa: BLE001
             pass
         end = time.time() + timeout
-        for t in list(self._threads):
+        threads = list(self._threads) + ([self._stop_thread] if self._stop_thread else [])
+        for t in threads:
+            if t is threading.current_thread():
+                continue
             left = end - time.time()
             if left <= 0:
                 break
@@ -2745,17 +2838,18 @@ class MiningEngine:
                 pass
         # 引擎线程退出前可能又拉起过一次，收尾再确认
         ok = self._kill(wait=3)
-        self.state = "stopped"
-        return ok
+        threads_done = not any(t.is_alive() for t in threads)
+        self.state = "stopped" if ok and threads_done else "error"
+        return ok and threads_done
 
-    def _start_log_reader(self):
+    def _start_log_reader(self, proc=None):
         """内核日志泵线程：阻塞式 readline 只发生在这个 daemon 线程里。
 
         曾经在引擎主循环里直接 readline()——内核输出安静（稳定挖矿时统计表
         间隔拉长）会把主循环无限阻塞：不采集、不上报，中控显示离线而内核
         仍在挖（sinyebim 事故）。泵线程阻塞无害，内核退出时 EOF 自行结束。
         """
-        proc = self.proc
+        proc = proc or self.proc
 
         def pump():
             try:
@@ -2765,46 +2859,93 @@ class MiningEngine:
                         self.emit(event="log", msg=line)
             except Exception:  # noqa: BLE001
                 pass
+            finally:
+                try:
+                    proc.stdout.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
         threading.Thread(target=pump, daemon=True, name="kernel-log").start()
 
+    def _build_command(self):
+        return build_cmd(self.cfg["kernel"], self.cfg["kernel_dir"], self.cfg["algo"],
+                         self.cfg["pool_url"], self.cfg["wallet"], self.cfg["worker"])
+
+    def _launch_miner(self):
+        """最终启动检查和 Popen 必须与终止/维护互斥，不能使用等待前的旧配置。"""
+        with self._proc_lock:
+            if (self.stop_flag.is_set() or not self._run_requested or self.remote_stop
+                    or self.paused or self._maintenance.is_set()):
+                return None
+            if self.proc is not None and self.proc.poll() is None:
+                return None
+            exe, args = self._build_command()
+            key = self.cfg["kernel"]
+            self.kernel_ver = kernel_local_version(key, self.cfg.get("kernel_dir") or "")
+            self.emit(event="log", msg="启动: %s %s" % (exe, " ".join(args)))
+            self.proc = popen_hidden([exe] + args, cwd=os.path.dirname(exe), pipe_out=True)
+            self._start_log_reader(self.proc)
+            self._proc_t0 = time.time()
+            self._proc_cfg_ver = self._cfg_ver
+            self.starts += 1
+            self.state = "running"
+            self.emit(event="log", msg="矿工已启动 (PID %d)" % self.proc.pid)
+            return key
+
+    def _rollback_kernel(self, proc):
+        if not self._maintenance_lock.acquire(blocking=False):
+            return False
+        try:
+            with self._proc_lock:
+                if (self._maintenance.is_set() or self.proc is not proc
+                        or self._cfg_ver != getattr(self, "_proc_cfg_ver", -1)):
+                    return False
+                kk = KERNELS[self.cfg["kernel"]]
+                kdir = kernel_dir_for(self.cfg["kernel"], self.cfg.get("kernel_dir") or "")
+                exe = os.path.join(kdir, kk["exe"])
+                if not os.path.isfile(exe + ".old") or not self._kill():
+                    return False
+                os.replace(exe + ".old", exe)
+                self._kernel_swapped_at = 0
+                self._fast_fails = 0
+                log_write("新内核连续 3 次启动失败，已回滚到上一版（%s）" % exe)
+                return True
+        finally:
+            self._maintenance_lock.release()
+
+    def _prepare_run(self):
+        """启动时的缺失内核下载也与手动更新互斥。"""
+        with self._maintenance_lock:
+            if self.stop_flag.is_set() or self._maintenance.is_set():
+                return False
+            try:
+                self._build_command()
+            except ValueError as e:
+                if "未找到" not in str(e) and "请确认内核目录" not in str(e):
+                    raise
+                err, _kv = ensure_kernel(
+                    self.cfg["kernel"], self.cfg["kernel_dir"], self.cfg.get("server"),
+                    self.cfg.get("token"), emit=self.emit,
+                    rig_name=self.cfg.get("rig_name") or "", cfg=self.cfg)
+                if err:
+                    raise ValueError("%s（%s）" % (e, err))
+                self._build_command()  # 下载成功仍须验证入口，不能继续使用未赋值的命令
+            return True
+
     def _run(self):
         try:
-            exe, args = build_cmd(self.cfg["kernel"], self.cfg["kernel_dir"],
-                                  self.cfg["algo"], self.cfg["pool_url"],
-                                  self.cfg["wallet"], self.cfg["worker"])
-        except ValueError as e:
-            # 内核 exe 缺失时尝试从中控自动下载
-            if "未找到" in str(e) or "请确认内核目录" in str(e):
-                err, _kv = ensure_kernel(self.cfg["kernel"], self.cfg["kernel_dir"],
-                                         self.cfg.get("server"), self.cfg.get("token"),
-                                         emit=self.emit, rig_name=self.cfg.get("rig_name") or "",
-                                         cfg=self.cfg)
-                if not err:
-                    try:
-                        exe, args = build_cmd(self.cfg["kernel"], self.cfg["kernel_dir"],
-                                              self.cfg["algo"], self.cfg["pool_url"],
-                                              self.cfg["wallet"], self.cfg["worker"])
-                    except ValueError as e2:
-                        e = e2
-                        err = None
-                if err:
-                    self.state = "error"
-                    self.emit(event="error", msg="%s（%s）" % (e, err))
-                    return
-            else:
-                self.state = "error"
-                self.emit(event="error", msg=str(e))
+            if not self._prepare_run():
                 return
+        except Exception as e:  # noqa: BLE001
+            self.state = "error"
+            self.emit(event="error", msg=str(e))
+            return
         self.state = "running"
         self.kernel_ver = kernel_local_version(self.cfg["kernel"],
                                               self.cfg.get("kernel_dir") or "")
         k = KERNELS[self.cfg["kernel"]]
         api_port, api_type = k["api_port"], k["api_type"]
-        cmd_ver = self._cfg_ver    # 启动命令对应的配置版本；中控改配置后会不等
         restarts = 0
-        fast_fails = getattr(self, "_fast_fails", 0)   # 连续「启动即退出」次数（熔断）
-        self._fast_fails = 0
 
         while not self.stop_flag.is_set():
             try:
@@ -2825,16 +2966,18 @@ class MiningEngine:
                     self.paused = False
                     self.game_proc = None
 
-                hold = self.paused or self.remote_stop
-                if hold and self.proc and self.proc.poll() is None:
+                hold = self.paused or self.remote_stop or self._maintenance.is_set()
+                with self._proc_lock:
+                    proc = self.proc
+                if hold and proc and proc.poll() is None:
                     self._kill()
 
-                if (not hold) and (self.proc is None or self.proc.poll() is not None):
-                    if self.proc is not None:
-                        rc = self.proc.returncode
+                if (not hold) and (proc is None or proc.poll() is not None):
+                    if proc is not None:
+                        rc = proc.returncode
                         alive = time.time() - (getattr(self, "_proc_t0", 0) or time.time())
                         # 启动几十秒就退，算「起不来」；能跑满 1 分钟才算正常重启
-                        fast_fails = (fast_fails + 1) if alive < 60 else 0
+                        fast_fails = (getattr(self, "_fast_fails", 0) + 1) if alive < 60 else 0
                         self._fast_fails = fast_fails
                         restarts += 1
                         log_write("矿工退出 rc=%s，存活 %.0f 秒（连续失败 %d 次）"
@@ -2845,18 +2988,7 @@ class MiningEngine:
                         _swapped = getattr(self, "_kernel_swapped_at", 0) or 0
                         if fast_fails >= 3 and _swapped and time.time() - _swapped < 1800:
                             try:
-                                kk = KERNELS.get(self.cfg["kernel"]) or {}
-                                kdir = kernel_dir_for(self.cfg["kernel"],
-                                                      self.cfg.get("kernel_dir") or "")
-                                exe2 = os.path.join(kdir, kk.get("exe", ""))
-                                if kk.get("exe") and os.path.isfile(exe2 + ".old"):
-                                    self._kill()
-                                    os.replace(exe2 + ".old", exe2)
-                                    self._kernel_swapped_at = 0
-                                    fast_fails = 0
-                                    self._fast_fails = 0
-                                    log_write("新内核连续 %d 次启动失败，已回滚到上一版（%s）"
-                                              % (3, exe2))
+                                if self._rollback_kernel(proc):
                                     self.emit(event="error", msg=(
                                         "新内核起不来（连续 3 次启动后立即退出），已自动回滚到上一版。\n"
                                         "请把这台机器的内核版本报给发布者——很可能是新内核与驱动/系统不兼容，"
@@ -2875,31 +3007,10 @@ class MiningEngine:
                             return
                         if self.stop_flag.wait(10):
                             break
-                    # 中控改过配置（换矿池/换内核）：按新配置重建启动命令再拉起
-                    if self._cfg_ver != cmd_ver:
-                        try:
-                            exe, args = build_cmd(self.cfg["kernel"], self.cfg["kernel_dir"],
-                                                  self.cfg["algo"], self.cfg["pool_url"],
-                                                  self.cfg["wallet"], self.cfg["worker"])
-                        except ValueError as e:
-                            self.state = "error"
-                            self.emit(event="error", msg=str(e))
-                            return
-                        k = KERNELS[self.cfg["kernel"]]
+                    launched_key = self._launch_miner()
+                    if launched_key:
+                        k = KERNELS[launched_key]
                         api_port, api_type = k["api_port"], k["api_type"]
-                        self.kernel_ver = kernel_local_version(
-                            self.cfg["kernel"], self.cfg.get("kernel_dir") or "")
-                        cmd_ver = self._cfg_ver
-                        self.emit(event="log", msg="配置已变更，按新配置启动：%s %s"
-                                  % (exe, " ".join(args)))
-                    self.emit(event="log", msg="启动: %s %s" % (exe, " ".join(args)))
-                    # 静默启动：不分配控制台、窗口隐藏，避免每台矿机桌面挂个黑框 CMD
-                    self.proc = popen_hidden([exe] + args,
-                                             cwd=os.path.dirname(exe), pipe_out=True)
-                    self._start_log_reader()
-                    self._proc_t0 = time.time()
-                    self.starts += 1
-                    self.emit(event="log", msg="矿工已启动 (PID %d)" % self.proc.pid)
 
                 # 其他挖矿程序 / 重复实例检测（每 30 秒一轮）
                 self._tick = getattr(self, "_tick", 0) + 1
@@ -2990,10 +3101,13 @@ class MiningEngine:
                 self.emit(event="log", msg="引擎异常: %s" % e)
             self.stop_flag.wait(10)
 
-        self._kill()
-        self.state = "stopped"
-        self.emit(event="log", msg="已停止挖矿")
-        self.emit(event="stopped")
+        if self._kill():
+            self.state = "stopped"
+            self.emit(event="log", msg="已停止挖矿")
+            self.emit(event="stopped")
+        else:
+            self.state = "error"
+            self.emit(event="error", msg="矿工进程未能结束，请重试停止")
 
 
 def set_autostart(enable, exe_path=None):
@@ -3315,10 +3429,9 @@ def run_gui():
             os.path.isfile(os.path.join(kernel_dir_for(k, cfg["kernel_dir"]), v["exe"]))
             for k, v in KERNELS.items()):
         cfg["kernel_dir"] = DEFAULT_CFG["kernel_dir"]
-    if ensure_machine_identity(cfg):
+    identity_reset = ensure_machine_identity(cfg)
+    if identity_reset:
         log_write("检测到配置来自另一台机器（复制安装），已切换为本机身份重新注册")
-        append_log("⚠ 这份配置是从别的矿机复制过来的，已自动切换成本机身份"
-                   "（新机器名与新接入码），中控上原来的那台机器不受影响")
     if not cfg.get("token"):
         cfg["token"] = "rig-" + os.urandom(8).hex()
         try:
@@ -3409,6 +3522,10 @@ def run_gui():
             del log_buf[:len(log_buf) - 400]
         push(entry)
 
+    if identity_reset:
+        append_log("⚠ 这份配置是从别的矿机复制过来的，已自动切换成本机身份"
+                   "（新机器名与新接入码），中控上原来的那台机器不受影响")
+
     def clear_log():
         del log_buf[:]
         push({"t": "log_clear"})
@@ -3424,7 +3541,16 @@ def run_gui():
         except OSError as e:
             append_log("配置保存失败: %s" % e)
 
-    engine.persist = persist_cfg      # 中控远程改配置时由引擎线程落盘
+    def persist_engine_cfg():
+        # GUI 可能已更新账号/开关等字段，不能用引擎启动时的整份配置覆盖它们。
+        snapshot = dict(cfg)
+        snapshot.update({key: engine.cfg[key] for key in
+                         ("kernel", "kernel_dir", "pool_url", "display_name")
+                         if key in engine.cfg})
+        if not save_config(snapshot):
+            q.put({"event": "log", "msg": "配置保存失败，请检查目录是否可写"})
+
+    engine.persist = persist_engine_cfg
 
     def sync_identity(name, token):
         """引擎 401 自愈后把新身份同步到状态仓并落盘（否则下次启动又用回旧令牌）。"""
@@ -3656,7 +3782,6 @@ def run_gui():
     def do_kernel_action(key, force=False):
         if key not in KERNELS:
             return
-        select_kernel(key)
         k = KERNELS[key]
         ok, ver, _exe = kernel_installed(key, S["fields"]["kernel_dir"])
         target = str((latest_meta.get(key) or {}).get("version") or "")
@@ -3666,26 +3791,11 @@ def run_gui():
                   "action": "kernel_action", "arg": key})
             return
         append_log("⬇ 正在从中控获取 %s ..." % k["label"])
+        settings = current_cfg()
 
         def work():
-            running = bool(engine.proc and engine.proc.poll() is None)
-            if running:
-                engine._kill()
-                time.sleep(1.5)
-                q.put({"event": "log", "msg": "已暂停矿工，准备替换内核文件"})
-            err, nv = ensure_kernel(key, S["fields"]["kernel_dir"].strip(),
-                                    S["fields"]["server"].strip(),
-                                    S["fields"]["token"].strip(),
-                                    emit=lambda **kw: q.put(kw),
-                                    rig_name=S["fields"]["rig_name"].strip() or "",
-                                    force=True, cfg=cfg)
-            if err:
-                q.put({"event": "log", "msg": "✕ 内核操作失败：%s" % err})
-            else:
-                engine.kernel_ver = nv
-                q.put({"event": "log", "msg": "✓ %s 就绪（v%s）%s" % (
-                    k["label"], nv or "未知",
-                    "，矿工将用新内核自动重启" if running else "")})
+            ok, note = engine.install_kernel(key, force=True, settings=settings)
+            q.put({"event": "log", "msg": ("✓ " if ok else "✕ ") + note})
             q.put({"event": "refresh_kernels"})
         threading.Thread(target=work, daemon=True).start()
 
@@ -3776,7 +3886,8 @@ def run_gui():
             push({"t": "toast", "kind": "warn", "msg": "还差一步：%s" % e})
             return
         if not engine.start(cfg):
-            append_log("挖矿引擎已在运行，忽略重复启动（重复实例会抢显卡、拉低算力）")
+            append_log("暂未启动：引擎已运行、正在维护或旧进程尚未退出，请查看运行状态")
+            return
         set_running(True)
 
     def on_stop():
@@ -3784,7 +3895,7 @@ def run_gui():
         set_running(False)
 
     def on_pill():
-        live = any(t.is_alive() for t in engine._threads) and not engine.stop_flag.is_set()
+        live = engine.supervisor_alive() and not engine.stop_flag.is_set()
         on_stop() if live else on_start()
 
     # ---------------- 开关 / 输入（JS → Python） ----------------
@@ -4053,6 +4164,10 @@ def run_gui():
             # 中控远程改了配置（换矿池/换内核）：同步本地 cfg/S/fields，
             # 避免本地界面仍显示旧值、下次保存把新配置覆盖回旧值
             changed = []
+            if "kernel_dir" in ev:
+                cfg["kernel_dir"] = ev["kernel_dir"]
+                S["fields"]["kernel_dir"] = ev["kernel_dir"]
+                changed.append("内核目录")
             if ev.get("kernel") and ev["kernel"] in KERNELS \
                     and ev["kernel"] != cfg.get("kernel"):
                 cfg["kernel"] = ev["kernel"]
@@ -4069,7 +4184,7 @@ def run_gui():
                     refresh_node_list(ev["pool_url"])
             if changed:
                 persist_cfg()
-                append_log("✓ 已同步中控下发的配置：%s" % "、".join(changed))
+                append_log("✓ 已同步运行配置：%s" % "、".join(changed))
         elif kind == "display_name":
             # 中控远程改名（R6 / D6）：静默同步到界面，不弹窗
             disp = str(ev.get("display_name") or "")
@@ -4547,10 +4662,16 @@ def run_gui():
     log_write("UI 调试地址（仅本机）: %s" % ui_url)
 
     # 客户端自更新看门狗：40 秒后首次检查，之后每 6 小时一次。
-    # 主线程每 5 秒把纯 dict 快照刷进 watcher_cfg，后台线程只读它。
+    # 定时刷新不可变快照；发布与读取持同一把锁，不能读到 clear/update 的中间态。
     watcher_cfg = {}
+    watcher_cfg_lock = threading.Lock()
+
+    def get_watcher_cfg():
+        with watcher_cfg_lock:
+            return dict(watcher_cfg)
 
     def _sync_watcher_cfg():
+        nonlocal watcher_cfg
         if quitting[0]:
             return
         try:
@@ -4558,16 +4679,16 @@ def run_gui():
         except Exception:  # noqa: BLE001
             d = None
         if d:
-            watcher_cfg.clear()
-            watcher_cfg.update(d)
+            with watcher_cfg_lock:
+                watcher_cfg = d
         t = threading.Timer(5, _sync_watcher_cfg)
         t.daemon = True
         t.start()
 
     _sync_watcher_cfg()
-    start_update_watcher(watcher_cfg.get,
+    start_update_watcher(get_watcher_cfg,
                          emit=lambda **kw: q.put(kw),
-                         stop_miner=lambda: engine._kill())
+                         update_client=engine.update_client)
 
     # 常驻：等待退出信号（quit_done 里 os._exit；外部 kill 走 atexit 兜底）
     while not quitting[0]:
