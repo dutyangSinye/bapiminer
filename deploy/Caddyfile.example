@@ -1,0 +1,26 @@
+# BaPiMiner 中控 HTTPS 反向代理模板（Caddy 2，自动申请与续期 Let's Encrypt 证书）
+#
+# 使用步骤：
+#   1. 将 bapimine.click 的 A 记录指向本机公网 IP，并放行 80 / 443 端口；
+#   2. 复制本文件为 /etc/caddy/Caddyfile（按需替换为实际域名与上游端口）；
+#   3. 启动或重载 Caddy：systemctl reload caddy；
+#   4. 切换完成后，在 server/config.json 中将 cors_origins 收敛为：
+#        "cors_origins": ["https://bapimine.click"]
+#      并逐步通过 set_server 指令将矿机端与 Android 端切换至 https://bapimine.click。
+
+bapimine.click {
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:8099 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

@@ -30,7 +30,6 @@ import paramiko
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 LOCAL_SERVER = os.path.join(ROOT, "server")
-BUNDLE = os.path.join(HERE, "bundle")
 EXE = os.path.join(ROOT, "client", "dist", "BaPiMiner.exe")
 
 REMOTE_DIR = ""                                  # 留空 → 远端自动探测
