@@ -210,13 +210,45 @@ INCOME_SRC = os.environ.get(
 _db_lock = threading.Lock()
 _admin_token = ""
 _allow_register = True
+_cors_origins = ["*"]
 _cfg = {}
 _rate_lock = threading.Lock()
 _rate_map = {}          # 型号 -> USDT/TH/s/天（来自 vminers PRL 实测榜）
+_rate_meta = {}         # 型号 -> {ths, prl_day, usdt_day, power_w}
+_rate_meta_lc = {}      # 小写型号 -> 原始键（大小写不敏感匹配）
+_rate_avg = 0.0         # 全表加权均价 USDT/TH/s/天（Σusdt/Σths），收益按总算力计算
+_cny_rate = 6.67        # USDT->CNY 实时汇率（动态拉取，失败时兜底）
+_rate_ts = 0.0
+
+# ---------------------------------------------------------------- 币价行情
+# 群控台顶部展示的实时币价。
+# 数据源优先级：SafeTrade 公开行情 API（Pearl 主交易场所）→ Gate.io → 其它公共源。
+_price_lock = threading.Lock()
+_price_map = {}         # 币种符号(大写) -> {last, change, high, low, volume, src}
+_price_ts = 0.0
+_price_src = ""
+
+# 展示的币种顺序（与页面一致）
+PRICE_COINS = [
+    ("PRL", "PEARL", "珍珠币"),   # 平台收益币种（vminers 榜单口径就是 PRL）
+]
+
+
+def _parse_cors_origins(val):
+    """解析 config.json 里的 cors_origins：留空或 '*' 保持全放行，支持列表或逗号分隔白名单。"""
+    if not val:
+        return ["*"]
+    if isinstance(val, str):
+        items = [x.strip().rstrip("/") for x in val.split(",") if x.strip()]
+    elif isinstance(val, (list, tuple)):
+        items = [str(x).strip().rstrip("/") for x in val if str(x).strip()]
+    else:
+        return ["*"]
+    return items or ["*"]
 
 
 def _load_config():
-    global _admin_token, _allow_register, _cfg
+    global _admin_token, _allow_register, _cors_origins, _cfg
     os.makedirs(DATA_DIR, exist_ok=True)
     cfg = {}
     if os.path.isfile(CONFIG_FILE):
@@ -235,8 +267,11 @@ def _load_config():
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
         print("[config] 已生成 %s  admin_token=%s" % (CONFIG_FILE, _admin_token))
+        print("[config] ⚠ 此为唯一一次明文展示，请立即从 config.json 取用并妥善保管；"
+              "完整 token 不会在后续启动时再打印。")
     # D2：注册开关（默认开放，不需要邀请码）
     _allow_register = bool(cfg.get("allow_register", True))
+    _cors_origins = _parse_cors_origins(cfg.get("cors_origins"))
 
 
 # ---------------------------------------------------------------- 数据库
@@ -558,7 +593,8 @@ def auth_context(handler):
                 return {"user_id": 0, "username": "", "is_admin": False, "via": None}
             return {"user_id": row["id"], "username": row["username"],
                     "is_admin": bool(row["is_admin"]), "via": "user"}
-    if _admin_token and handler.headers.get("X-Admin-Token") == _admin_token:
+    if _admin_token and hmac.compare_digest(
+            str(handler.headers.get("X-Admin-Token") or ""), str(_admin_token)):
         return {"user_id": 0, "username": "admin", "is_admin": True, "via": "admin"}
     return {"user_id": 0, "username": "", "is_admin": False, "via": None}
 
@@ -1948,16 +1984,15 @@ def valid_rig_name(n):
     return bool(n) and len(n) <= 32 and bool(RIG_NAME_RE.match(n))
 
 
-def new_rig_gate(name, payload, client_ip):
-    """新矿机首次注册的准入判断：返回错误字符串，通过则返回 None。"""
+def new_rig_gate_basic(name, client_ip):
+    """基础准入（所有自动注册入口都要过）：矿机名合法 + 同 IP 频率。
+
+    给 /api/kernel_dl 的首装机自动注册用：矿机此时还没跑起 report，
+    没有 client_version / 显卡信息可查，不能套完整门禁；但至少要挡住
+    扫描器的注入名字（a' OR '1'='1）和 5 分钟批量伪造。
+    """
     if not valid_rig_name(name):
         return "矿机名不合法（只允许中英文、数字、空格与 - _ . ( ) ，最长 32 字符）"
-    if not str(payload.get("client_version") or "").strip():
-        return "首次接入需要矿机端上报客户端版本号"
-    wallet = str(payload.get("wallet") or "").strip()
-    gpus = payload.get("gpus") or []
-    if not (wallet.startswith("prl1") or gpus):
-        return "首次接入需要先填写钱包地址（或至少能上报到显卡信息）"
     now = time.time()
     ip = client_ip or "-"
     with _new_rig_lock:
@@ -1969,6 +2004,20 @@ def new_rig_gate(name, payload, client_ip):
         if len(_new_rig_hits) > 2000:
             _new_rig_hits.clear()
         _new_rig_hits[ip] = arr
+    return None
+
+
+def new_rig_gate(name, payload, client_ip):
+    """新矿机首次上报注册的准入判断：返回错误字符串，通过则返回 None。"""
+    err = new_rig_gate_basic(name, client_ip)
+    if err:
+        return err
+    if not str(payload.get("client_version") or "").strip():
+        return "首次接入需要矿机端上报客户端版本号"
+    wallet = str(payload.get("wallet") or "").strip()
+    gpus = payload.get("gpus") or []
+    if not (wallet.startswith("prl1") or gpus):
+        return "首次接入需要先填写钱包地址（或至少能上报到显卡信息）"
     return None
 
 
@@ -2976,6 +3025,15 @@ class Handler(BaseHTTPRequestHandler):
         self._raw_body = None
         return BaseHTTPRequestHandler.parse_request(self)
 
+    def _cors_origin(self):
+        """按 config.json 的 cors_origins 返回应下发的 Access-Control-Allow-Origin 值。"""
+        if "*" in _cors_origins:
+            return "*"
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        if origin and origin in _cors_origins:
+            return origin
+        return None
+
     def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
@@ -2983,7 +3041,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        cors = self._cors_origin()
+        if cors:
+            self.send_header("Access-Control-Allow-Origin", cors)
+            if cors != "*":
+                self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Headers", "Content-Type,X-Rig-Token,X-Admin-Token,X-User-Token")
         self.send_header("Access-Control-Expose-Headers", "X-Kernel-Version,X-Kernel-Name,X-Kernel-Key")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
@@ -3023,7 +3085,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Disposition", 'attachment; filename="%s"' % fname)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "public, max-age=600")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        cors = self._cors_origin()
+        if cors:
+            self.send_header("Access-Control-Allow-Origin", cors)
+            if cors != "*":
+                self.send_header("Vary", "Origin")
         if code == 206:
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
         self.end_headers()
@@ -3381,6 +3447,11 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/kernel_dl":
             tk = self._rig_auth()
             rig_name = (q.get("rig") or [""])[0].strip()
+            # 内核名先校验：非法内核不该走到注册那一步（避免扫描器用一个
+            # 乱填的 kernel 名也能往 rigs 表里写一条矿机记录）。
+            name = (q.get("kernel") or [""])[0]
+            if name not in KERNEL_REPO:
+                return self._json({"ok": False, "error": "unknown kernel"}, 400)
             c = db()
             row = c.execute("SELECT token FROM rigs WHERE name=?", (rig_name,)).fetchone() if rig_name else None
             if row is not None:
@@ -3391,18 +3462,23 @@ class Handler(BaseHTTPRequestHandler):
                 if err:
                     return self._json({"ok": False, "error": err}, 401)
             if row is None:
-                # 未注册矿机下载内核时自动注册（与首次上报同规则）
+                # 未注册矿机下载内核时自动注册。矿机首装机还没跑 report，
+                # 没有 client_version / 显卡可查，所以只过基础门禁（合法名字 +
+                # IP 5 分钟频率），挡住扫描器的注入名与批量伪造。
                 if not rig_name or not tk:
                     return self._json({"ok": False, "error": "auth failed"}, 401)
+                _gate = new_rig_gate_basic(rig_name, self._client_ip())
+                if _gate:
+                    log_probe_reject(self._client_ip(), rig_name, _gate)
+                    print("[probe] kernel_dl 拒绝注册 %r from %s：%s"
+                          % (rig_name, self._client_ip() or "-", _gate), flush=True)
+                    return self._json({"ok": False, "error": "注册被拒绝：" + _gate}, 403)
                 with _db_lock:
                     c.execute("INSERT INTO rigs(name,token,first_seen,last_seen,status) VALUES(?,?,?,?,?)",
                               (rig_name, tk, time.time(), time.time(), "online"))
                     c.commit()
                 add_alert(rig_name, "info", "rig_new", "新矿机接入（内核下载自动注册）：%s" % rig_name)
                 print("[rig] 新矿机注册（kernel_dl）：%s" % rig_name)
-            name = (q.get("kernel") or [""])[0]
-            if name not in KERNEL_REPO:
-                return self._json({"ok": False, "error": "unknown kernel"}, 400)
             path, err = kernel_download(name)
             if err:
                 return self._json({"ok": False, "error": err}, 502)
@@ -3571,11 +3647,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self._deny()
                 uid = int(row["user_id"])
             elif username:
-                # 未登录态：必须能通过旧密码证明身份
+                # 未登录态：必须能通过旧密码证明身份。这里和登录接口共用
+                # 用户名维度限流，防止对预置/任意账号的旧密码无限爆破。
+                key_u = "u:" + username.lower()
+                left = login_fail_check(key_u)
+                if left:
+                    return self._json({"ok": False,
+                                       "error": "尝试次数过多，请 %d 秒后再试" % left}, 429)
                 urow = user_by_name(username)
                 if urow is None or not verify_password(old_pwd, urow["pwd_hash"],
                                                       urow["pwd_salt"]):
+                    login_fail_record(key_u)
                     return self._json({"ok": False, "error": "原密码不正确"}, 401)
+                login_fail_clear(key_u)
                 uid = int(urow["id"])
             else:
                 return self._json({"ok": False, "error": "缺少身份信息"}, 401)
@@ -3916,7 +4000,10 @@ def main():
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
     print("[server] 扒皮矿工中控已启动  http://0.0.0.0:%d" % PORT, flush=True)
-    print("[server] 管理员逃生通道 admin_token=%s（仅应急用）" % _admin_token, flush=True)
+    # 不打印完整 token：stdout/容器日志常被采集，明文 admin token = 管理员权限泄露。
+    # 需要时用「尾4位」在日志里定位是哪一把，完整值只在 config.json 里看。
+    print("[server] 管理员逃生通道已启用（admin_token 尾号 %s，见 config.json）"
+          % _admin_token[-4:], flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

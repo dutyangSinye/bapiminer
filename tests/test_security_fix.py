@@ -1,0 +1,212 @@
+# -*- coding: utf-8 -*-
+"""中控安全加固离线回归测试（零外网依赖、隔离临时目录）。
+
+覆盖：
+  1. /api/kernel_dl 非法内核名校验前置（400 且不写入 rigs 表）
+  2. /api/kernel_dl 自动注册基础门禁（合法矿机名通过、注入名 403 且写 probe.log）
+  3. /api/auth/change_password 未登录分支失败限流（连错 5 次后触发 429）
+  4. X-Admin-Token 常量时间校验可用 + 启动日志不打印完整 token（仅尾 4 位）
+  5. cors_origins 可配置（默认 '*'，配置白名单后按 Origin 放行并附带 Vary: Origin）
+"""
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC_SERVER = os.path.join(ROOT, "server")
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _http(base, method, path, headers=None, body=None):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    h = {"Content-Type": "application/json"}
+    h.update(headers or {})
+    req = urllib.request.Request(base + path, data=data, headers=h, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=15) as r:
+            raw = r.read().decode("utf-8", "replace")
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                parsed = {"raw": raw[:200]}
+            return r.status, dict(r.headers.items()), parsed
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parsed = {"raw": raw[:200]}
+        return e.code, dict(e.headers.items()), parsed
+
+
+def _start_server(work_dir, cfg):
+    port = _free_port()
+    os.makedirs(os.path.join(work_dir, "static"), exist_ok=True)
+    shutil.copy2(os.path.join(SRC_SERVER, "server.py"), os.path.join(work_dir, "server.py"))
+    for fn in os.listdir(os.path.join(SRC_SERVER, "static")):
+        src = os.path.join(SRC_SERVER, "static", fn)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(work_dir, "static", fn))
+    cfg = dict(cfg)
+    cfg["port"] = port
+    with open(os.path.join(work_dir, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+    env = dict(os.environ)
+    env.update({
+        "ADMIN_USER": "admin",
+        "ADMIN_PASSWORD": "InitialPassword123",
+        "PORT": str(port),
+        "NO_PROXY": "*",
+        "no_proxy": "*",
+    })
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        env.pop(k, None)
+
+    log_path = os.path.join(work_dir, "server.log")
+    log_fp = open(log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen(
+        [sys.executable, "-B", "server.py"],
+        cwd=work_dir,
+        env=env,
+        stdout=log_fp,
+        stderr=subprocess.STDOUT,
+    )
+    base = "http://127.0.0.1:%d" % port
+    for _ in range(40):
+        try:
+            st, _h, _b = _http(base, "GET", "/api/health")
+            if st == 200:
+                return proc, log_fp, log_path, base
+        except Exception:
+            pass
+        time.sleep(0.25)
+    proc.terminate()
+    log_fp.close()
+    raise RuntimeError("server failed to start:\n" + open(log_path, encoding="utf-8", errors="replace").read()[-2000:])
+
+
+def _stop_server(proc, log_fp):
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        log_fp.close()
+    except Exception:
+        pass
+
+
+def test_security_hardening():
+    token = "adm_secfix_unit_token_9876"
+    with tempfile.TemporaryDirectory(prefix="bapi_secfix_") as tmp:
+        proc, log_fp, log_path, base = _start_server(tmp, {"admin_token": token})
+        try:
+            # 1. 非法内核名校验前置：400 且不写入 rigs
+            st, _h, body = _http(
+                base, "GET", "/api/kernel_dl?kernel=NOT_A_KERNEL&rig=secfix-badkernel",
+                headers={"X-Rig-Token": "tok-bad-001"},
+            )
+            assert st == 400 and "unknown kernel" in str(body), (st, body)
+
+            # 2. 注入矿机名被基础门禁 403 拦截
+            inj = urllib.parse.quote("a' OR '1'='1")
+            st, _h, body = _http(
+                base, "GET", "/api/kernel_dl?kernel=srbminer&rig=" + inj,
+                headers={"X-Rig-Token": "tok-inj-001"},
+            )
+            assert st == 403 and "注册被拒绝" in str(body), (st, body)
+
+            # 3. 合法矿机名过基础门禁（即便离线环境无缓存下载 502，也不应被 403 拦下）
+            st, _h, _body = _http(
+                base, "GET", "/api/kernel_dl?kernel=srbminer&rig=secfix-normal",
+                headers={"X-Rig-Token": "tok-normal-001"},
+            )
+            assert st != 403, st
+
+            conn = sqlite3.connect(os.path.join(tmp, "data", "fleet.db"))
+            try:
+                names = [r[0] for r in conn.execute("SELECT name FROM rigs").fetchall()]
+            finally:
+                conn.close()
+            assert "secfix-badkernel" not in names, names
+            assert not any("OR '1'='1'" in n for n in names), names
+            assert "secfix-normal" in names, names
+
+            # 4. 未登录改密防爆破：前 5 次 401，第 6 次 429
+            for i in range(6):
+                st, _h, body = _http(
+                    base, "POST", "/api/auth/change_password",
+                    body={"username": "admin", "old_password": "wrong_%d" % i, "new_password": "NewPassword123"},
+                )
+                if i < 5:
+                    assert st == 401, (i, st, body)
+                else:
+                    assert st == 429, (i, st, body)
+
+            # 5. X-Admin-Token 校验 + 默认 CORS '*' + 启动日志脱敏
+            st, hdrs, body = _http(base, "GET", "/api/auth/me", headers={"X-Admin-Token": token})
+            assert st == 200 and body.get("ok"), (st, body)
+            assert hdrs.get("Access-Control-Allow-Origin") == "*", hdrs
+
+            st, _h, _b = _http(base, "GET", "/api/auth/me", headers={"X-Admin-Token": "wrong_token"})
+            assert st == 401, st
+        finally:
+            _stop_server(proc, log_fp)
+
+        log_txt = open(log_path, encoding="utf-8", errors="replace").read()
+        assert token not in log_txt, "完整 admin_token 不应出现在启动日志中"
+        assert token[-4:] in log_txt and "尾号" in log_txt, log_txt
+
+
+def test_cors_allowlist():
+    token = "adm_cors_unit_token_4321"
+    with tempfile.TemporaryDirectory(prefix="bapi_cors_") as tmp:
+        proc, log_fp, _log_path, base = _start_server(
+            tmp,
+            {"admin_token": token, "cors_origins": ["https://bapimine.click"]},
+        )
+        try:
+            st, hdrs, _b = _http(
+                base, "GET", "/api/health",
+                headers={"Origin": "https://bapimine.click"},
+            )
+            assert st == 200, st
+            assert hdrs.get("Access-Control-Allow-Origin") == "https://bapimine.click", hdrs
+            assert "Origin" in (hdrs.get("Vary") or ""), hdrs
+
+            st, hdrs, _b = _http(
+                base, "GET", "/api/health",
+                headers={"Origin": "https://evil.example"},
+            )
+            assert st == 200, st
+            assert "Access-Control-Allow-Origin" not in hdrs, hdrs
+        finally:
+            _stop_server(proc, log_fp)
+
+
+if __name__ == "__main__":
+    test_security_hardening()
+    print("[PASS] test_security_hardening")
+    test_cors_allowlist()
+    print("[PASS] test_cors_allowlist")
+    print("ALL SECURITY TESTS PASSED")
