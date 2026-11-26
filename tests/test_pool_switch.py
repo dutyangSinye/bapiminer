@@ -57,9 +57,13 @@ def free_port():
 
 def start_server(workdir):
     port = free_port()
-    env = dict(os.environ, PORT=str(port))
+    env = dict(os.environ, PORT=str(port),
+               ADMIN_USER="admin", ADMIN_PASSWORD="TestPassword123")
+    log_path = os.path.join(workdir, "srv.log")
+    log_fp = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen([PY, os.path.join(workdir, "server.py")], cwd=workdir,
-                            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                            env=env, stdout=log_fp, stderr=subprocess.STDOUT)
+    proc._log_fp = log_fp
     base = "http://127.0.0.1:%d" % port
     for _ in range(60):
         try:
@@ -69,7 +73,8 @@ def start_server(workdir):
         except Exception:  # noqa: BLE001
             time.sleep(0.25)
     else:
-        out = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
+        log_fp.close()
+        out = open(log_path, encoding="utf-8", errors="replace").read()
         raise RuntimeError("server 未启动:\n" + out[-2000:])
     with open(os.path.join(workdir, "config.json"), encoding="utf-8") as f:
         admin = json.load(f)["admin_token"]
@@ -117,6 +122,7 @@ def server_suite():
         # ---- A2 上报 pool_url 落库 + fleet 输出 ----
         st, r = req(base, "POST", "/api/report", headers=RH, body={
             "name": RIG, "token": TOK, "hostname": "h", "ts": time.time(),
+            "client_version": "1.13.0.19",
             "kernel": "SRBMiner-MULTI", "kernel_ver": "3.1.1", "pool_url": POOL_A,
             "gpus": [{"index": 0, "model": "RTX 4070", "temp": 60, "fan": 60, "power": 150}],
             "miners": [{"type": "srbminer", "alive": True, "ths": 120.0, "accepted": 10,
@@ -157,7 +163,7 @@ def server_suite():
         check("cmd whitelist", st == 400, (st, r))
         st, r = req(base, "POST", "/api/command", headers=AH,
                     body={"rig": "no-such-rig", "cmd": "restart_miner"})
-        check("cmd unknown rig", st == 400, (st, r))
+        check("cmd unknown rig", st in (400, 403) and r.get("ok") is False, (st, r))
         st, r = req(base, "POST", "/api/command",
                     body={"rig": RIG, "cmd": "set_pool", "arg": {"pool_url": POOL_B}},
                     headers={"X-Admin-Token": "wrong"})
@@ -175,6 +181,7 @@ def server_suite():
         # 广播：rig="*" 给所有在册机器
         req(base, "POST", "/api/report", headers={"X-Rig-Token": "tok-2"}, body={
             "name": "pooltest-rig2", "token": "tok-2", "hostname": "h2", "ts": time.time(),
+            "client_version": "1.13.0.19", "wallet": "prl1testwallet000000000000000000000000",
             "gpus": [], "miners": []})
         st, r = req(base, "POST", "/api/command", headers=AH,
                     body={"rig": "*", "cmd": "set_pool", "arg": {"pool_url": POOL_B}})
@@ -188,6 +195,10 @@ def server_suite():
             proc.wait(timeout=5)
         except Exception:  # noqa: BLE001
             proc.kill()
+        try:
+            proc._log_fp.close()
+        except Exception:  # noqa: BLE001
+            pass
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -197,11 +208,14 @@ def client_suite():
     sys.path.insert(0, CLIENT_DIR)
     import miner_client as mc  # noqa: E402
 
-    # 假内核目录：三个内核的 exe 都在，ensure_kernel 免下载直接用本地版
+    # 假内核目录：三个内核的 exe 都在对应子目录下，ensure_kernel 免下载直接用本地版
     kdir = tempfile.mkdtemp(prefix="fake_kernels_")
     try:
-        for exe in ("SRBMiner-MULTI.exe", "bzminer.exe", "wildrig.exe"):
-            open(os.path.join(kdir, exe), "wb").close()
+        for sub, exe in (("SRBMiner-MULTI", "SRBMiner-MULTI.exe"),
+                         ("BzMiner", "bzminer.exe"),
+                         ("WildRig", "wildrig.exe")):
+            os.makedirs(os.path.join(kdir, sub), exist_ok=True)
+            open(os.path.join(kdir, sub, exe), "wb").close()
         mc.save_kernel_version("SRBMiner-MULTI", kdir, "3.1.1")
         mc.save_kernel_version("WildRig", kdir, "0.51.2")
         mc.save_kernel_version("BzMiner", kdir, "10.0.0")

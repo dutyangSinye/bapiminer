@@ -148,9 +148,11 @@ st, r = api("/api/auth/change_password", "POST",
 check("token 态下旧密码错 → 400/401", st in (400, 401), st)
 
 print("\n=== ⑩ 矿机端登录同样受改密约束 ===")
-# 造一台矿机
+# 造一台矿机（满足 new_rig_gate 首次上报校验）
 api("/api/report", "POST", {"name": "rig-p", "token": "tok-p",
-                             "display_name": "rig-p"})
+                             "display_name": "rig-p",
+                             "client_version": "1.13.0.19",
+                             "wallet": "prl1testwallet000000000000000000000000"})
 st, r = api("/api/rig_login", "POST",
             {"rig": "rig-p", "username": "admin", "password": "ThirdPass7890"},
             rig_token="tok-p")

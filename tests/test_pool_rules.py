@@ -62,7 +62,7 @@ check("旧配置地址可识别", rb is not None and rb["id"] == "kryptex", lega
 check("未知地址归自定义", mc.brand_of_url("stratum+tcp://x.example.com:1234")[0] is None)
 
 # 6. 默认矿池应是中国区节点
-dflt = mc.default_pool_url()
+dflt = mc._default_pool_url()
 dn = [n for b in mc.POOL_BRANDS for n in b["nodes"] if mc.node_url(n) == dflt]
 check("默认矿池是中国区节点", bool(dn) and dn[0]["region"] in (mc.REGION_CN, mc.REGION_HMT), dflt)
 
@@ -75,8 +75,10 @@ check("数据里不存在大陆节点（口径说明）", mc.REGION_CN not in re
 #    build_cmd 会校验 exe 是否存在，这里造一个临时内核目录
 import tempfile
 _kdir = tempfile.mkdtemp(prefix="kcheck_")
-for _f in ("bzminer.exe", "SRBMiner-MULTI.exe"):
-    open(os.path.join(_kdir, _f), "wb").close()
+for _sub, _f in (("BzMiner", "bzminer.exe"), ("SRBMiner-MULTI", "SRBMiner-MULTI.exe"),
+                 ("WildRig", "wildrig.exe")):
+    os.makedirs(os.path.join(_kdir, _sub), exist_ok=True)
+    open(os.path.join(_kdir, _sub, _f), "wb").close()
 
 exe, args = mc.build_cmd("BzMiner", _kdir, "PRL (Pearl)",
                          "stratum+tcp://prl-hk.kryptex.network:7048",
@@ -93,7 +95,6 @@ check("SRBMiner 钱包带 worker 后缀",
       any(a == "prl1testwallet.rig01" for a in args2), " ".join(args2))
 
 # 10. WildRig 命令行：--algo/--url/--user，API 端口走 --api-port
-open(os.path.join(_kdir, "wildrig.exe"), "wb").close()
 exe3, args3 = mc.build_cmd("WildRig", _kdir, "PRL (Pearl)",
                            "stratum+tcp://pool.pearlhash.xyz:9000",
                            "prl1testwallet", "rig01")

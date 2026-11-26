@@ -107,7 +107,9 @@ try:
 
     print("=== 0. 矿机先接入登记（rigs 表要有它才能校验接入码）===")
     st, r = api("/api/report", "POST",
-                {"name": RIG, "token": RIG_TOKEN, "gpus": [], "miners": []},
+                {"name": RIG, "token": RIG_TOKEN, "client_version": "1.13.0.19",
+                 "wallet": "prl1testwallet000000000000000000000000",
+                 "gpus": [], "miners": []},
                 rig_token=RIG_TOKEN)
     check("矿机接入登记成功", st in (200, 201), (st, r))
 

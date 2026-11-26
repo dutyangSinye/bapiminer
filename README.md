@@ -16,9 +16,10 @@ PRL（pearlhash）矿场一体化系统：**中控看板 + Windows 矿机端 + A
 |---|---|
 | `server/` | 中控服务端单文件 `server.py`（HTTP API + 看板静态资源 + 内核/客户端分发） |
 | `client/` | Windows 矿机端：`miner_client.py`（挖矿引擎 / Web UI 壳 / 自更新 / 托盘 / 看门狗）+ `web/` 前端 + `BaPiMiner.spec` 打包配置 |
-| `android-app/` `android-uniapp/` `android-wap2app/` | Android 手机端（三套方案源码） |
-| `deploy/` | 部署与发布脚本（release_client.py / docker-compose 说明 / bundle） |
-| `tests/` | e2e / 冒烟 / 诊断脚本（SSH 脚本密码走环境变量 `MINRIGS_SSH_PASS`）；`test_signing.py` 是升级链路的回归测试 |
+| `android-uniapp/` | Android 手机端源码（uni-app 壳，含沉浸式状态栏适配） |
+| `deploy/` | 部署与发布脚本（`release_client.py` / `bundle/` Docker 配置 / `Caddyfile.example` HTTPS 反代模板） |
+| `tests/` | 离线回归测试套件（`python -B tests/run_tests.py` 一键运行）；含 `test_signing.py`、`test_security_fix.py` 等 |
+| `scripts/ops/` | 线上运维、诊断与历史排查脚本（SSH 脚本密码走环境变量 `MINRIGS_SSH_PASS`） |
 | `tools/` | 发布签名工具：`ed25519.py`、`sign_manifest.py`、`stamp_build.py` |
 | `brand/` | 品牌 LOGO 资源 |
 | `agent/` | 轻量采集 Agent（已有矿工环境用，纯标准库） |
@@ -114,10 +115,12 @@ python deploy/release_client.py --version 1.13.0.1 \
 ### 中控（Linux + Docker）
 
 ```bash
-# 见 deploy/ 内 compose 与部署脚本；代码是挂载进容器的：
+# 见 deploy/bundle/docker-compose.yml（直接引用 server/ 权威源码，无副本漂移）
 #   升级 = 替换 /opt/minrigs/server.py 或 static/ 后 docker restart minrigs
 cp server/config.example.json server/config.json   # 修改 admin_token
 ```
+
+公网部署建议前置 HTTPS 反向代理（见 [deploy/Caddyfile.example](deploy/Caddyfile.example)），并在切换 HTTPS 后于 `server/config.json` 中通过 `cors_origins` 收敛跨域白名单（默认 `"*"` 以保持向下兼容）。
 
 ### 矿机端（Windows 10/11 x64）
 
@@ -153,4 +156,4 @@ Apache-2.0 还包含明确的**专利授权**条款，并对商标使用作出�
 
 v1.13.0.19 修复内核切换失败后恢复、监督线程重建、进程退出确认、复制安装启动报错、自动更新回调，以及本地/远程内核更新的并发冲突。内核覆盖失败时恢复旧可执行文件，维护完成后保留主动停止与游戏暂停状态。
 
-离线回归：`python -B tests/test_client_stability.py`（模拟矿工进程和下载故障）与 `python -B tests/test_ui_metrics.py`（界面指标）。真实显卡长时间运行仍需在测试矿机验证；源码版本不代表现有 EXE 已重新打包或发布。
+离线回归：`python -B tests/run_tests.py`（一键运行全量离线回归测试，含签名链、安全门禁、多用户隔离、稳定性与界面指标）。真实显卡长时间运行仍需在测试矿机验证；源码版本不代表现有 EXE 已重新打包或发布。

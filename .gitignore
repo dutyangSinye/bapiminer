@@ -34,7 +34,13 @@ keys/
 # ---- 截图与临时 ----
 shots/
 tests/shots/
+tests/_secfix_*/
 *.png.tmp
 .DS_Store
 .new_admin_token.txt
 .show_window
+.workbuddy/
+_security_backup_*/
+pip-build-tracker-*/
+pip-ephem-wheel-cache-*/
+pip-install-*/

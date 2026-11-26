@@ -88,6 +88,7 @@ S._insert_user("boss", "boss123456", is_admin=1)
 for rig in ("rig-x", "rig-y"):
     api("/api/report", "POST", {
         "name": rig, "token": "tok-" + rig, "display_name": rig + "-机器",
+        "client_version": "1.13.0.19",
         "gpus": [{"index": 0, "model": "RTX 5080", "temp": 45, "fan": 40,
                   "power": 180, "ths": 1.2}],
         "miners": [{"type": "srbminer", "ths": 1.2, "accepted": 3, "rejected": 0,
