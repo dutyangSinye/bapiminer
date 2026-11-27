@@ -2,6 +2,19 @@
 
 
 import os
+import ssl
+
+# 防止在标准库 ssl.py 被外部工具打补丁（如 codex-rejected-cas.pem）的环境误打包，
+# 否则打包后的 exe 缺少该 pem 文件会在导入 ssl 时直接崩溃。
+try:
+    with open(ssl.__file__, encoding='utf-8', errors='replace') as _sf:
+        if 'codex-rejected-cas' in _sf.read():
+            raise SystemExit(
+                '错误：当前 Python 的 ssl.py 含 codex-rejected-cas.pem 补丁，打包产物会启动崩溃！\n'
+                '请改用纯净 Python 环境（如 minrigs-build2）执行 PyInstaller。'
+            )
+except OSError:
+    pass
 
 from PyInstaller.utils.win32 import versioninfo as vi
 
