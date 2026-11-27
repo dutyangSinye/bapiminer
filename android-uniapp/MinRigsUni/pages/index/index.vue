@@ -19,9 +19,9 @@
 	export default {
 		data() {
 			return {
-				// 扒皮矿工挖矿群控中控地址（新服务器 Docker）
-				// 看板首次打开会引导输入口令，保存在本机 WebView 存储，之后免输
-				url: 'http://bapimine.click:8099/'
+				// 扒皮矿工挖矿群控中控地址（HTTPS 443，兼容各类系统代理与 VPN）
+				// 看板首次打开会引导登录，登录态保存在本机 WebView 存储，之后免输
+				url: 'https://bapimine.click/'
 			}
 		}
 	}

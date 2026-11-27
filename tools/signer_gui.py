@@ -64,7 +64,7 @@ class App:
         tk.Label(top, text="中控地址").grid(row=0, column=0, sticky="w")
         self.server = tk.Entry(top, width=36)
         self.server.grid(row=0, column=1, padx=6)
-        self.server.insert(0, self.cfg.get("server") or "http://bapimine.click:8099")
+        self.server.insert(0, self.cfg.get("server") or "https://bapimine.click")
         tk.Label(top, text="管理员 token").grid(row=0, column=2, sticky="w")
         self.token = tk.Entry(top, width=24, show="*")
         self.token.grid(row=0, column=3, padx=6)

@@ -162,7 +162,7 @@ def main():
     ap.add_argument("--port", type=int, default=int(os.environ.get("SSH_PORT", "22")))
     ap.add_argument("--user", default=os.environ.get("SSH_USER", "root"))
     ap.add_argument("--remote-dir", default="/opt/minrigs")
-    ap.add_argument("--public-url", default="http://bapimine.click:8099")
+    ap.add_argument("--public-url", default="https://bapimine.click")
     ap.add_argument("--diff", action="store_true", help="只读对比线上实时 server.py（默认）")
     ap.add_argument("--apply", action="store_true", help="执行备份、上传、重启与验收")
     ap.add_argument("--allow-dirty", action="store_true", help="允许工作区未提交时发布")

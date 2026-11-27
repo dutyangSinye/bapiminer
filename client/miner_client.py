@@ -613,7 +613,8 @@ def _default_pool_url():
     return "stratum+tcp://prl-hk.kryptex.network:7048"
 
 
-SERVER_PRIMARY = "http://bapimine.click:8099"        # 新域名（默认）
+SERVER_PRIMARY = "https://bapimine.click"            # 标准 HTTPS 443（默认，兼容代理与全链路加密）
+SERVER_HTTP_FALLBACK = "http://bapimine.click:8099"  # 直连 HTTP 8099 兼容回退
 SERVER_LEGACY = os.environ.get("BAPIMINER_SERVER_FALLBACK", "").strip()
                       # 可选回退入口：通过环境变量注入，仓库里不写死任何备选域名
 
@@ -621,11 +622,10 @@ SERVER_LEGACY = os.environ.get("BAPIMINER_SERVER_FALLBACK", "").strip()
 def pick_default_server(timeout=2.5):
     """首次启动时挑一个能连上的中控。
 
-    为什么不在打包时写死新域名就完事：DNS 切换有传播时间，新域名还没生效时
-    全新安装的矿机就会「连不上中控」，等于装了个死客户端。这里先探新域名，
-    连不上就退回老域名 —— 老域名不撤，所以任何时刻都有可用入口。
+    优先探测标准 HTTPS 443（全链路加密且兼容各类代理），不可达时依次回退
+    HTTP 8099 与可选环境变量入口。
     """
-    for url in (SERVER_PRIMARY, SERVER_LEGACY):
+    for url in (SERVER_PRIMARY, SERVER_HTTP_FALLBACK, SERVER_LEGACY):
         if not url:
             continue
         try:
