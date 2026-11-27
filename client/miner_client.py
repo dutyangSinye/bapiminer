@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import urllib.parse
 
@@ -1652,6 +1653,7 @@ def poll_miner_api(api_type, port, ngpu=0):
 
 
 _opener_local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_opener_direct = _opener_local
 
 
 def _is_local_url(url):
@@ -1664,10 +1666,26 @@ def _is_local_url(url):
 
 
 def _open(req, timeout):
-    """本机/内网地址绕过系统代理（系统代理常把 127.0.0.1 劫持成 502）。"""
+    """直连优先，绕过系统代理；仅在公网地址直连网络失败且存在代理时才回退代理。
+
+    Windows 常见代理软件（Clash / v2rayN 等）开启系统代理后会接管全部 HTTP 请求，
+    但代理节点常无法转发中控非标端口（如 8099）导致 502 Bad Gateway。
+    直连优先既能免疫代理 502、保留矿机真实出口 IP，又能在必须走企业代理的环境自动回退。
+    """
     if _is_local_url(req.full_url):
-        return _opener_local.open(req, timeout=timeout)
-    return urllib.request.urlopen(req, timeout=timeout)
+        return _opener_direct.open(req, timeout=timeout)
+    try:
+        return _opener_direct.open(req, timeout=timeout)
+    except urllib.error.HTTPError:
+        # 已连上真实中控但服务端返回 4xx/5xx，不经代理重试（避免重复 POST 或掩盖鉴权错误）
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError) as direct_err:
+        if not urllib.request.getproxies():
+            raise
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except Exception:  # noqa: BLE001
+            raise direct_err
 
 
 def http_json(url, timeout=10, method="GET", payload=None, headers=None):
