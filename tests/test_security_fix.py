@@ -204,9 +204,66 @@ def test_cors_allowlist():
             _stop_server(proc, log_fp)
 
 
+def test_antiflood_blacklist_and_rate_limit():
+    token = "adm_antiflood_token_5678"
+    # 1) 黑名单 IP 拦截（/api/report 与 /api/kernel_dl 均应 403 且不入库）
+    with tempfile.TemporaryDirectory(prefix="bapi_bl_") as tmp:
+        proc, log_fp, _log_path, base = _start_server(
+            tmp,
+            {"admin_token": token, "blocked_register_ips": ["127.0.0.1"]},
+        )
+        try:
+            st, _h, body = _http(
+                base, "POST", "/api/report",
+                headers={"X-Rig-Token": "tok-bl-1"},
+                body={"name": "bl-rig-1", "token": "tok-bl-1",
+                      "client_version": "1.13.0.19",
+                      "wallet": "prl1testwallet000000000000000000000000"},
+            )
+            assert body.get("ok") is False and "禁止注册" in str(body.get("error")), (st, body)
+
+            st, _h, body = _http(
+                base, "GET", "/api/kernel_dl?kernel=srbminer&rig=bl-rig-2",
+                headers={"X-Rig-Token": "tok-bl-2"},
+            )
+            assert st == 403 and "禁止注册" in str(body), (st, body)
+
+            conn = sqlite3.connect(os.path.join(tmp, "data", "fleet.db"))
+            try:
+                names = [r[0] for r in conn.execute("SELECT name FROM rigs").fetchall()]
+            finally:
+                conn.close()
+            assert not names, names
+            probe = open(os.path.join(tmp, "data", "probe.log"), encoding="utf-8").read()
+            assert "黑名单" in probe, probe
+        finally:
+            _stop_server(proc, log_fp)
+
+    # 2) 默认 5 分钟同 IP 上限 NEW_RIG_PER_5MIN = 3：第 4 台被拒绝且不入库
+    with tempfile.TemporaryDirectory(prefix="bapi_rl_") as tmp:
+        proc, log_fp, _log_path, base = _start_server(tmp, {"admin_token": token})
+        try:
+            for i in range(1, 5):
+                st, _h, body = _http(
+                    base, "POST", "/api/report",
+                    headers={"X-Rig-Token": f"tok-rl-{i}"},
+                    body={"name": f"rl-rig-{i}", "token": f"tok-rl-{i}",
+                          "client_version": "1.13.0.19",
+                          "wallet": "prl1testwallet000000000000000000000000"},
+                )
+                if i <= 3:
+                    assert st == 200 and body.get("ok") is True, (i, st, body)
+                else:
+                    assert body.get("ok") is False and "过多" in str(body.get("error")), (i, st, body)
+        finally:
+            _stop_server(proc, log_fp)
+
+
 if __name__ == "__main__":
     test_security_hardening()
     print("[PASS] test_security_hardening")
     test_cors_allowlist()
     print("[PASS] test_cors_allowlist")
+    test_antiflood_blacklist_and_rate_limit()
+    print("[PASS] test_antiflood_blacklist_and_rate_limit")
     print("ALL SECURITY TESTS PASSED")

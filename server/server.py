@@ -211,6 +211,7 @@ _db_lock = threading.Lock()
 _admin_token = ""
 _allow_register = True
 _cors_origins = ["*"]
+_blocked_ips = set()    # 注册来源 IP 黑名单（config.json 的 blocked_register_ips）
 _cfg = {}
 _rate_lock = threading.Lock()
 _rate_map = {}          # 型号 -> USDT/TH/s/天（来自 vminers PRL 实测榜）
@@ -248,7 +249,7 @@ def _parse_cors_origins(val):
 
 
 def _load_config():
-    global _admin_token, _allow_register, _cors_origins, _cfg
+    global _admin_token, _allow_register, _cors_origins, _blocked_ips, _cfg
     os.makedirs(DATA_DIR, exist_ok=True)
     cfg = {}
     if os.path.isfile(CONFIG_FILE):
@@ -272,6 +273,8 @@ def _load_config():
     # D2：注册开关（默认开放，不需要邀请码）
     _allow_register = bool(cfg.get("allow_register", True))
     _cors_origins = _parse_cors_origins(cfg.get("cors_origins"))
+    _blocked_ips = set(str(x).strip() for x in (cfg.get("blocked_register_ips") or []) if str(x).strip())
+    print("[antiflood] 注册黑名单 IP: %s" % (sorted(_blocked_ips) or "无"))
 
 
 # ---------------------------------------------------------------- 数据库
@@ -1975,7 +1978,7 @@ def ip_geo_of(ip):
 RIG_NAME_RE = re.compile(r"^[\w\u4e00-\u9fff][\w\u4e00-\u9fff ._\-()\u00b7]{0,31}$")
 _new_rig_hits = {}
 _new_rig_lock = threading.Lock()
-NEW_RIG_PER_5MIN = 20
+NEW_RIG_PER_5MIN = 3
 
 
 def valid_rig_name(n):
@@ -1985,19 +1988,28 @@ def valid_rig_name(n):
 
 
 def new_rig_gate_basic(name, client_ip):
-    """基础准入（所有自动注册入口都要过）：矿机名合法 + 同 IP 频率。
+    """基础准入（所有自动注册入口都要过）：黑名单 IP + 矿机名合法 + 同 IP 频率。
 
     给 /api/kernel_dl 的首装机自动注册用：矿机此时还没跑起 report，
     没有 client_version / 显卡信息可查，不能套完整门禁；但至少要挡住
-    扫描器的注入名字（a' OR '1'='1）和 5 分钟批量伪造。
+    黑名单 IP、扫描器的注入名字（a' OR '1'='1）和 5 分钟批量伪造。
     """
+    ip = client_ip or "-"
+    if ip in _blocked_ips:
+        log_probe_reject(ip, name, "来源 IP 在注册黑名单")
+        return "来源 IP 已被禁止注册矿机"
     if not valid_rig_name(name):
         return "矿机名不合法（只允许中英文、数字、空格与 - _ . ( ) ，最长 32 字符）"
     now = time.time()
-    ip = client_ip or "-"
+    try:
+        limit = int(_cfg.get("new_rig_per_5min") or NEW_RIG_PER_5MIN)
+        if limit <= 0:
+            limit = NEW_RIG_PER_5MIN
+    except (TypeError, ValueError):
+        limit = NEW_RIG_PER_5MIN
     with _new_rig_lock:
         arr = [t for t in _new_rig_hits.get(ip, []) if now - t < 300]
-        if len(arr) >= NEW_RIG_PER_5MIN:
+        if len(arr) >= limit:
             _new_rig_hits[ip] = arr
             return "该 IP 5 分钟内新增矿机过多，请稍后再试"
         arr.append(now)
