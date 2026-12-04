@@ -2316,6 +2316,32 @@ def fleet_payload(auth=None):
             _reward[k] = round(_reward[k] + (rs.get(k) or 0.0), 6)
     total["wallet_paid"] = _paid
     total["wallet_reward"] = _reward
+    # ---- 近 30 天每日获币趋势（按北京时间归日，已按钱包去重且遵循多用户可见范围）----
+    _tz8 = 8 * 3600
+    _today0_cn = int((time.time() + _tz8) // 86400) * 86400
+    _days_coin = {}
+    _days_pools = {}
+    for v in _uniq:
+        rs = v.get("rewards") or {}
+        for day, amt in (rs.get("days") or {}).items():
+            _days_coin[day] = _days_coin.get(day, 0.0) + (amt or 0.0)
+        for day, dp in (rs.get("days_pool") or {}).items():
+            if not isinstance(dp, dict):
+                continue
+            dst = _days_pools.setdefault(day, {})
+            for pid, amt in dp.items():
+                dst[pid] = dst.get(pid, 0.0) + (amt or 0.0)
+    _reward_days_30 = []
+    for _i in range(29, -1, -1):
+        _day = time.strftime("%Y-%m-%d", time.gmtime(_today0_cn - _i * 86400))
+        _ent = {"day": _day, "coin": round(_days_coin.get(_day, 0.0), 6)}
+        _dp = _days_pools.get(_day)
+        if _dp:
+            _clean_dp = {pid: round(amt, 6) for pid, amt in _dp.items() if amt > 0}
+            if _clean_dp:
+                _ent["pools"] = _clean_dp
+        _reward_days_30.append(_ent)
+    total["wallet_reward_days"] = _reward_days_30
     # ---- 按矿池拆分（对齐 vminers：Kryptex / PearlHash / LuckyPool / 其它 分色）----
     # wallet_pools[pid] = {name, unpaid, unpaid_supported, reward:{today..d30}}
     # unpaid 为该池账户的未支付余额（pool_brand 取自 rig 当前所在池）；

@@ -194,16 +194,23 @@ check("prl 节点推断 prl", srv.pool_coin("stratum+tcp://prl.kryptex.network:7
 check("未知池返回空", srv.pool_coin("stratum+tcp://pool.example.com:1234") == "")
 
 # 8. fleet_payload：同一钱包被多台矿机共用（各自上报同一地址）时聚合不翻倍
+_yest_str = time.strftime("%Y-%m-%d", time.gmtime(now + TZ8 - 86400))
 srv._wallet_map = {
     "rigA": {"coin": "prl", "wallet": "W1", "total": 2.0,
              "paid": {"h24": 0.5, "yesterday": 1.0, "d7": 3.0, "d30": 5.0, "total": 9.0},
-             "rewards": {"today": 0.25, "yesterday": 1.0, "d7": 3.0, "d30": 5.0}},
+             "rewards": {"today": 0.25, "yesterday": 1.0, "d7": 3.0, "d30": 5.0,
+                         "days": {today_str: 0.25, _yest_str: 1.0},
+                         "days_pool": {today_str: {"kryptex": 0.25}, _yest_str: {"kryptex": 1.0}}}},
     "rigB": {"coin": "prl", "wallet": "W1", "total": 2.0,
              "paid": {"h24": 0.5, "yesterday": 1.0, "d7": 3.0, "d30": 5.0, "total": 9.0},
-             "rewards": {"today": 0.25, "yesterday": 1.0, "d7": 3.0, "d30": 5.0}},
+             "rewards": {"today": 0.25, "yesterday": 1.0, "d7": 3.0, "d30": 5.0,
+                         "days": {today_str: 0.25, _yest_str: 1.0},
+                         "days_pool": {today_str: {"kryptex": 0.25}, _yest_str: {"kryptex": 1.0}}}},
     "rigC": {"coin": "prl", "wallet": "W2", "total": 1.0,
              "paid": {"h24": 0.1, "yesterday": 0.2, "d7": 0.6, "d30": 1.0, "total": 2.0},
-             "rewards": {"today": 0.1, "yesterday": 0.2, "d7": 0.6, "d30": 1.0}},
+             "rewards": {"today": 0.1, "yesterday": 0.2, "d7": 0.6, "d30": 1.0,
+                         "days": {today_str: 0.1, _yest_str: 0.2},
+                         "days_pool": {today_str: {"pearlhash": 0.1}, _yest_str: {"pearlhash": 0.2}}}},
 }
 fp = srv.fleet_payload()
 tt = fp["total"]
@@ -217,6 +224,22 @@ check("今日实际收入近7日合计", abs(tt["wallet_reward"]["d7"] - 3.6) < 
       str(tt["wallet_reward"]["d7"]))
 check("收益币种标签", tt["wallet_reward_coin"] == "PRL", tt["wallet_reward_coin"])
 check("余额币种标签", tt["wallet_coin"] == "PRL", tt["wallet_coin"])
+wrd = tt.get("wallet_reward_days") or []
+check("近30天获币序列长度恒为30", len(wrd) == 30, str(len(wrd)))
+check("近30天序列按时间升序且末尾为今日",
+      len(wrd) == 30 and wrd[-1]["day"] == today_str and wrd[-2]["day"] == _yest_str and wrd[0]["day"] < wrd[-1]["day"],
+      str(wrd[-2:] if wrd else wrd))
+check("近30天序列今日值去重合计 0.35",
+      len(wrd) == 30 and abs(wrd[-1]["coin"] - 0.35) < 1e-9, str(wrd[-1] if wrd else None))
+check("近30天序列昨日值去重合计 1.2",
+      len(wrd) == 30 and abs(wrd[-2]["coin"] - 1.2) < 1e-9, str(wrd[-2] if wrd else None))
+check("近30天序列保留分池拆分",
+      len(wrd) == 30 and wrd[-1].get("pools") == {"kryptex": 0.25, "pearlhash": 0.1},
+      str(wrd[-1].get("pools") if wrd else None))
+_html_src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "server", "static", "index.html"), encoding="utf-8").read()
+check("群控首页包含近30天趋势图容器与渲染函数",
+      'id="coin30Box"' in _html_src and "function renderCoin30Chart(" in _html_src and "function toggleTheme(" in _html_src)
 srv._wallet_map = {}
 
 # 9. daily_payload：打款记录按天并入时同样去重（共用钱包不翻倍）
