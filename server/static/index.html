@@ -1145,12 +1145,25 @@ async function doAuth() {
   }
   msg.textContent = '处理中…';
   const path = _authMode === 'reg' ? '/api/auth/register' : '/api/auth/login';
+  const reqOpts = {
+    method: 'POST', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: u, password: p })
+  };
   try {
-    const r = await fetch(path, {
-      method: 'POST', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: u, password: p })
-    });
+    // 浏览器/WebView 复用已过期的 HTTP/1.1 keep-alive 连接发 POST 时偶发 Failed to fetch，
+    // 遇到纯网络层 TypeError 自动用新连接重试一次（不会重复提交已成功请求）。
+    let r;
+    try {
+      r = await fetch(path, reqOpts);
+    } catch (netErr) {
+      if (netErr && netErr.name === 'TypeError') {
+        await new Promise(res => setTimeout(res, 300));
+        r = await fetch(path, reqOpts);
+      } else {
+        throw netErr;
+      }
+    }
     const d = await r.json();
     if (!d.ok) { msg.textContent = d.error || '操作失败'; return; }
     // ★ 首次登录必须先改密（部署预置的初始密码不得长期使用）
