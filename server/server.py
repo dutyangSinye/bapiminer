@@ -327,8 +327,20 @@ CREATE TABLE IF NOT EXISTS alerts(
   ts REAL, rig TEXT, level TEXT, kind TEXT, msg TEXT,
   resolved INTEGER DEFAULT 0, resolved_ts REAL
 );
+CREATE TABLE IF NOT EXISTS daily_hashrate(
+  day TEXT NOT NULL,
+  rig TEXT NOT NULL,
+  ths REAL NOT NULL,
+  updated_at REAL,
+  PRIMARY KEY(day, rig)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_hr_day ON daily_hashrate(day);
 """)
     c.commit()
+    try:
+        rollup_daily_hashrate(c)
+    except Exception:  # noqa: BLE001
+        pass
     # 游戏模式标记（网吧式让卡），老库自动补列
     try:
         c.execute("ALTER TABLE rigs ADD COLUMN game_mode INTEGER DEFAULT 0")
@@ -2182,7 +2194,101 @@ def handle_report(payload, client_ip=""):
     return {"ok": True}
 
 
+_last_hr_rollup = 0.0
+DAILY_HASHRATE_KEEP_DAYS = 90
+
+
+def rollup_daily_hashrate(c=None):
+    """将原始 samples 按北京日 × 矿机汇总写入 daily_hashrate（保留 90 天）。
+
+    为什么需要日归档表：samples 只保留 SAMPLE_KEEP_DAYS（7 天）原始高频点，
+    如果直接查 samples，近 30 天算力趋势第 8~30 天会被清零。
+    归档表每天每台矿机仅 1 行，可长期完整保留近 30/90 天算力曲线。
+    """
+    c = c or db()
+    now = time.time()
+    rows = c.execute(
+        "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, AVG(ths) aths "
+        "FROM samples WHERE ths>0 GROUP BY dkey, rig"
+    ).fetchall()
+    for dkey, rig, aths in rows:
+        if not aths or aths <= 0:
+            continue
+        day = time.strftime("%Y-%m-%d", time.gmtime(int(dkey) * 86400))
+        c.execute(
+            "INSERT INTO daily_hashrate(day, rig, ths, updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(day, rig) DO UPDATE SET ths=excluded.ths, updated_at=excluded.updated_at",
+            (day, rig, round(float(aths), 3), now),
+        )
+    cutoff_day = time.strftime(
+        "%Y-%m-%d",
+        time.gmtime(int((now + 8 * 3600) // 86400) * 86400 - DAILY_HASHRATE_KEEP_DAYS * 86400),
+    )
+    c.execute("DELETE FROM daily_hashrate WHERE day < ?", (cutoff_day,))
+    c.commit()
+
+
+def daily_hashrate_map(c, start_day, vis=None):
+    """返回 start_day 起每天的机群日均总算力 {YYYY-MM-DD: TH/s}（遵循多用户隔离）。
+
+    合并 daily_hashrate 历史归档 + 实时 samples（samples 覆盖同日同机，保证今日实时准确）。
+    """
+    if vis is not None and not vis:
+        return {}
+    per_day_rig = {}
+    vis_list = list(vis) if vis is not None else None
+    # 1) 历史归档（支持第 8~30 天）
+    try:
+        if vis_list is None:
+            rows = c.execute(
+                "SELECT day, rig, ths FROM daily_hashrate WHERE day >= ? AND ths > 0",
+                (start_day,),
+            ).fetchall()
+        else:
+            qs = ",".join("?" * len(vis_list))
+            rows = c.execute(
+                "SELECT day, rig, ths FROM daily_hashrate WHERE day >= ? AND ths > 0 AND rig IN (%s)" % qs,
+                [start_day] + vis_list,
+            ).fetchall()
+        for day, rig, ths in rows:
+            if ths and ths > 0:
+                per_day_rig[(day, rig)] = float(ths)
+    except sqlite3.OperationalError:
+        pass
+    # 2) 实时 samples（覆盖近期 7 天 + 今日）
+    try:
+        since_utc = datetime.strptime(start_day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() - 28800
+    except Exception:  # noqa: BLE001
+        since_utc = time.time() - 31 * 86400
+    try:
+        if vis_list is None:
+            rows = c.execute(
+                "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, AVG(ths) aths "
+                "FROM samples WHERE ts >= ? AND ths > 0 GROUP BY dkey, rig",
+                (since_utc,),
+            ).fetchall()
+        else:
+            qs = ",".join("?" * len(vis_list))
+            rows = c.execute(
+                "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, AVG(ths) aths "
+                "FROM samples WHERE ts >= ? AND ths > 0 AND rig IN (%s) GROUP BY dkey, rig" % qs,
+                [since_utc] + vis_list,
+            ).fetchall()
+        for dkey, rig, aths in rows:
+            if aths and aths > 0:
+                day = time.strftime("%Y-%m-%d", time.gmtime(int(dkey) * 86400))
+                if day >= start_day:
+                    per_day_rig[(day, rig)] = float(aths)
+    except sqlite3.OperationalError:
+        pass
+    out = {}
+    for (day, _rig), ths in per_day_rig.items():
+        out[day] = out.get(day, 0.0) + ths
+    return {day: round(val, 2) for day, val in out.items()}
+
+
 def sweep_loop():
+    global _last_hr_rollup
     while True:
         try:
             c = db()
@@ -2196,7 +2302,12 @@ def sweep_loop():
                         add_alert(r["name"], "crit", "rig_offline",
                                   "矿机掉线：%s（%d 秒无心跳）"
                                   % (r["name"], int(time.time() - (r["last_seen"] or 0))))
-            c.execute("DELETE FROM samples WHERE ts < ?", (time.time() - SAMPLE_KEEP_DAYS * 86400,))
+            # 先归档日均算力，再清理超期原始采样（避免 30 天趋势图丢历史算力）
+            now = time.time()
+            if now - _last_hr_rollup >= 600:
+                rollup_daily_hashrate(c)
+                _last_hr_rollup = now
+            c.execute("DELETE FROM samples WHERE ts < ?", (now - SAMPLE_KEEP_DAYS * 86400,))
             c.commit()
         except Exception:  # noqa: BLE001
             traceback.print_exc(limit=1)
@@ -2331,10 +2442,16 @@ def fleet_payload(auth=None):
             dst = _days_pools.setdefault(day, {})
             for pid, amt in dp.items():
                 dst[pid] = dst.get(pid, 0.0) + (amt or 0.0)
+    _first_day_30 = time.strftime("%Y-%m-%d", time.gmtime(_today0_cn - 29 * 86400))
+    _days_ths = daily_hashrate_map(c, _first_day_30, vis)
     _reward_days_30 = []
     for _i in range(29, -1, -1):
         _day = time.strftime("%Y-%m-%d", time.gmtime(_today0_cn - _i * 86400))
-        _ent = {"day": _day, "coin": round(_days_coin.get(_day, 0.0), 6)}
+        _ent = {
+            "day": _day,
+            "coin": round(_days_coin.get(_day, 0.0), 6),
+            "ths": round(_days_ths.get(_day, 0.0), 2),
+        }
         _dp = _days_pools.get(_day)
         if _dp:
             _clean_dp = {pid: round(amt, 6) for pid, amt in _dp.items() if amt > 0}

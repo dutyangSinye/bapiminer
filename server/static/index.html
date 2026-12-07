@@ -349,16 +349,20 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .coin30-legend .sw{width:8px;height:8px;border-radius:2px;flex:none}
 .coin30-legend .sw.bar{background:#3b82f6}
 .coin30-legend .sw.today{background:#10b981}
-.coin30-legend .sw.avg{width:12px;height:0;border-top:1.5px dashed #f59e0b;border-radius:0}
+.coin30-legend .sw.hr{width:14px;height:2px;background:#f59e0b;border-radius:2px;position:relative}
+.coin30-legend .sw.hr::after{content:"";position:absolute;left:50%;top:50%;width:5px;height:5px;border-radius:50%;
+  background:var(--card);border:1.5px solid #f59e0b;transform:translate(-50%,-50%)}
+.coin30-legend .sw.avg{width:12px;height:0;border-top:1.5px dashed #3b82f6;border-radius:0;opacity:.72}
 .coin30-stats{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   font-size:11.5px;color:var(--muted);font-family:var(--mono);font-variant-numeric:tabular-nums}
 .coin30-stat{display:inline-flex;align-items:baseline;gap:5px;padding:3px 9px;border-radius:8px;
   background:var(--card-2);border:1px solid var(--line-soft);white-space:nowrap}
 .coin30-stat b{color:var(--text);font-weight:680;font-size:12px}
 .coin30-stat.hi b{color:var(--brand-ink)}
+.coin30-stat.hr b{color:var(--gold-ink)}
 .coin30-stat .sub-cny{font-size:10.5px;color:var(--muted)}
 .coin30-body{position:relative;width:100%}
-.coin30-svg{width:100%;height:172px;display:block;overflow:visible;user-select:none}
+.coin30-svg{width:100%;height:186px;display:block;overflow:visible;user-select:none}
 .coin30-bar{transition:opacity .12s ease-out}
 .coin30-svg.has-hover .coin30-bar{opacity:.42}
 .coin30-svg.has-hover .coin30-bar.active{opacity:1}
@@ -380,6 +384,9 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .coin30-tip .td .badge.pk{background:rgba(245,158,11,.22);color:#fbbf24}
 .coin30-tip .tv{font-family:var(--mono);font-size:14px;font-weight:720;color:#34d399;letter-spacing:-.02em}
 .coin30-tip .ts{color:#cbd5e1;font-size:11px;font-family:var(--mono);margin-top:1px}
+.coin30-tip .thr{color:#fbbf24;font-size:11.5px;font-family:var(--mono);font-weight:650;margin-top:3px;
+  display:flex;align-items:center;gap:6px}
+.coin30-tip .thr .eff{color:#94a3b8;font-weight:500;font-size:10.5px}
 .coin30-tip .tp{color:#94a3b8;font-size:10.5px;font-family:var(--mono);margin-top:4px;padding-top:4px;
   border-top:1px solid rgba(148,163,184,.2);display:flex;flex-direction:column;gap:1px}
 @media (max-width:720px){
@@ -387,7 +394,7 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
   .coin30-legend{display:none}
   .coin30-stats{margin-left:0;width:100%;gap:6px;font-size:11px}
   .coin30-stat{padding:3px 7px}
-  .coin30-svg{height:150px}
+  .coin30-svg{height:158px}
 }
 .kpi .k{font-size:11.5px;color:var(--muted);font-weight:620;letter-spacing:.02em;
   display:flex;align-items:center;gap:7px}
@@ -956,12 +963,13 @@ footer .notes-body{text-align:left;padding:0 4px}
     <div class="coin30-card" id="coin30Box">
       <div class="coin30-hd">
         <span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg></span>
-        <b>近 30 天每日获币趋势</b>
-        <span class="sub" id="coin30Unit">PRL</span>
+        <b>近 30 天每日获币与算力趋势</b>
+        <span class="sub" id="coin30Unit">PRL · TH/s</span>
         <span class="coin30-legend" aria-hidden="true">
-          <span class="lg"><span class="sw bar"></span>历史日获币</span>
+          <span class="lg"><span class="sw bar"></span>日获币</span>
           <span class="lg"><span class="sw today"></span>今日</span>
-          <span class="lg"><span class="sw avg"></span>30日均值</span>
+          <span class="lg"><span class="sw hr"></span>日均算力</span>
+          <span class="lg"><span class="sw avg"></span>日均获币</span>
         </span>
         <div class="coin30-stats" id="coin30Stats">加载中…</div>
       </div>
@@ -1475,74 +1483,110 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
   if (!box || !chartEl || !statsEl) return;
 
   const coinUnit = rcoin || 'PRL';
-  if (unitEl) unitEl.textContent = coinUnit;
+  if (unitEl) unitEl.textContent = `${coinUnit} · TH/s`;
   if (tipEl) tipEl.style.display = 'none';
 
   const rawDays = Array.isArray(t && t.wallet_reward_days) ? t.wallet_reward_days : [];
-  const hasAnyRaw = rawDays.some(x => x && Number(x.coin) > 0);
+  const hasAnyRaw = rawDays.some(x => x && (Number(x.coin) > 0 || Number(x.ths) > 0));
 
-  if (!hasWallet && !hasAnyRaw) {
+  // D(daily_payload) 作为旧版后端缺失 ths 时的兜底算力来源
+  const fallbackThs = {};
+  (D || []).forEach(d => {
+    if (d && d.day && Array.isArray(d.rigs)) {
+      const s = d.rigs.reduce((a, r) => a + (Number(r.ths) || 0), 0);
+      if (s > 0) fallbackThs[d.day] = s;
+    }
+  });
+
+  if (!hasWallet && !hasAnyRaw && !Object.keys(fallbackThs).length) {
     statsEl.innerHTML = '<span class="coin30-stat">暂无钱包数据</span>';
-    chartEl.innerHTML = '<div class="coin30-empty">等待矿机上报钱包地址后自动绘制近 30 天每日获币趋势</div>';
+    chartEl.innerHTML = '<div class="coin30-empty">等待矿机上报钱包地址与算力后自动绘制近 30 天融合趋势</div>';
     _coin30State = null;
     return;
   }
 
-  if (walletPending && !hasAnyRaw) {
+  if (walletPending && !hasAnyRaw && !Object.keys(fallbackThs).length) {
     statsEl.innerHTML = '<span class="coin30-stat">链上数据同步中…</span>';
     const bars = Array.from({ length: 30 }, (_, i) => {
       const h = 24 + ((i * 19) % 62);
       return `<span style="height:${h}%;animation-delay:${(i % 8) * 90}ms"></span>`;
     }).join('');
-    chartEl.innerHTML = `<div class="coin30-skel" aria-label="正在拉取近 30 天获币数据">${bars}</div>`;
+    chartEl.innerHTML = `<div class="coin30-skel" aria-label="正在拉取近 30 天获币与算力数据">${bars}</div>`;
     _coin30State = null;
     return;
   }
 
-  // 构建严格 30 天的有序序列（优先链上按日获币 wallet_reward_days，旧服务端兜底 D.paid）
+  // 构建严格 30 天的有序序列（优先后端 wallet_reward_days，同时融合每日总算力 ths）
   let series = [];
   if (rawDays.length >= 1) {
-    series = rawDays.slice(-30).map(x => ({
-      day: String(x.day || ''),
-      coin: Math.max(0, Number(x.coin) || 0),
-      pools: x.pools && typeof x.pools === 'object' ? x.pools : null
-    }));
+    series = rawDays.slice(-30).map(x => {
+      const day = String(x.day || '');
+      const thsRaw = Number(x.ths);
+      const ths = (thsRaw > 0) ? thsRaw : (fallbackThs[day] || 0);
+      return {
+        day,
+        coin: Math.max(0, Number(x.coin) || 0),
+        ths: Math.max(0, ths),
+        pools: x.pools && typeof x.pools === 'object' ? x.pools : null
+      };
+    });
   } else {
     const byDay = {};
     (D || []).forEach(d => { if (d && d.day) byDay[d.day] = Number(d.paid) || 0; });
-    series = _beijingDays30(today).map(day => ({ day, coin: Math.max(0, byDay[day] || 0), pools: null }));
+    series = _beijingDays30(today).map(day => ({
+      day,
+      coin: Math.max(0, byDay[day] || 0),
+      ths: Math.max(0, fallbackThs[day] || 0),
+      pools: null
+    }));
   }
 
   const N = series.length;
   const sum30 = series.reduce((a, x) => a + x.coin, 0);
   const avg30 = N ? sum30 / N : 0;
   let maxVal = 0, maxIdx = -1;
-  series.forEach((x, i) => { if (x.coin > maxVal) { maxVal = x.coin; maxIdx = i; } });
+  let maxThs = 0, sumThs = 0, thsDays = 0;
+  series.forEach((x, i) => {
+    if (x.coin > maxVal) { maxVal = x.coin; maxIdx = i; }
+    if (x.ths > 0) {
+      if (x.ths > maxThs) maxThs = x.ths;
+      sumThs += x.ths;
+      thsDays++;
+    }
+  });
+  const hasThs = maxThs > 0;
+  const avgThs = thsDays > 0 ? sumThs / thsDays : 0;
   const cnyRate = (PU > 0 && RC > 0) ? PU * RC : 0;
 
   const peakLabel = maxIdx >= 0 && maxVal > 0 ? ` (${series[maxIdx].day.slice(5)})` : '';
   const sumCny = cnyRate > 0 && sum30 > 0 ? `<span class="sub-cny">≈ ¥${num(sum30 * cnyRate, 0)}</span>` : '';
+  const hrStat = hasThs
+    ? `<span class="coin30-stat hr" title="有算力采样的 ${thsDays} 天日均总算力">日均算力 <b>${num(avgThs, 1)}</b> TH/s</span>`
+    : '';
   statsEl.innerHTML =
     `<span class="coin30-stat hi">30天合计 <b>${num(sum30, 4)}</b> ${esc(coinUnit)}${sumCny}</span>` +
-    `<span class="coin30-stat">日均 <b>${num(avg30, 4)}</b></span>` +
-    `<span class="coin30-stat">最高 <b>${num(maxVal, 4)}</b>${esc(peakLabel)}</span>`;
+    `<span class="coin30-stat">日均获币 <b>${num(avg30, 4)}</b></span>` +
+    `<span class="coin30-stat">最高 <b>${num(maxVal, 4)}</b>${esc(peakLabel)}</span>` +
+    hrStat;
 
-  if (maxVal <= 0) {
-    chartEl.innerHTML = '<div class="coin30-empty">近 30 天暂无链上获币记录（矿池收益同步完成后将自动展示趋势）</div>';
+  if (maxVal <= 0 && !hasThs) {
+    chartEl.innerHTML = '<div class="coin30-empty">近 30 天暂无链上获币与算力记录（矿池收益同步完成后将自动展示趋势）</div>';
     _coin30State = null;
     return;
   }
 
-  // SVG 坐标体系（viewBox 自适应宽屏与移动端）
-  const W = 960, H = 176;
-  const padL = 52, padR = 16, padT = 18, padB = 26;
+  // 双轴 SVG 坐标体系：左轴获币(PRL) · 右轴日均总算力(TH/s)
+  const W = 960, H = 186;
+  const padL = 52, padR = hasThs ? 58 : 18, padT = 22, padB = 26;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
-  const yMax = maxVal * 1.15;
+  const yMax = (maxVal > 0 ? maxVal : 1) * 1.15;
+  const hrMax = (maxThs > 0 ? maxThs : 1) * 1.18;
   const stepX = plotW / N;
   const barW = Math.max(8, Math.min(20, stepX * 0.56));
   const cxOf = i => padL + stepX * (i + 0.5);
   const yOf = v => padT + plotH * (1 - Math.max(0, v) / yMax);
+  const yHrOf = v => padT + plotH * (1 - Math.max(0, v) / hrMax);
   const baseY = padT + plotH;
 
   const fmtAxis = v => {
@@ -1551,49 +1595,96 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
     if (v >= 10) return num(v, 1);
     return num(v, 2);
   };
+  const fmtHrAxis = v => {
+    if (v <= 0) return '0';
+    if (v >= 1000) return num(v, 0);
+    if (v >= 100) return num(v, 0);
+    return num(v, 1);
+  };
 
-  // 水平网格线 & Y 轴刻度（0 / 50% / 100%）
-  const gridTicks = [0, yMax * 0.5, yMax];
-  const gridSvg = gridTicks.map((tv, idx) => {
-    const yy = yOf(tv).toFixed(1);
+  // 左右轴单位角标
+  const axisCapsSvg =
+    `<text x="${padL - 8}" y="12" text-anchor="end" fill="var(--chart-axis)" font-size="9.5" font-weight="650" font-family="var(--mono)">${esc(coinUnit)}</text>` +
+    (hasThs ? `<text x="${W - padR + 8}" y="12" text-anchor="start" fill="var(--gold)" font-size="9.5" font-weight="650" font-family="var(--mono)">TH/s</text>` : '');
+
+  // 水平网格线 & 左/右 Y 轴刻度（0 / 50% / 100%）
+  const gridTicks = [0, 0.5, 1];
+  const gridSvg = gridTicks.map((ratio, idx) => {
+    const yy = (padT + plotH * (1 - ratio)).toFixed(1);
     const dash = idx === 0 ? '' : ' stroke-dasharray="3 4"';
+    const leftVal = maxVal > 0 ? fmtAxis(yMax * ratio) : (idx === 0 ? '0' : '—');
+    const rightTxt = hasThs
+      ? `<text x="${W - padR + 8}" y="${(Number(yy) + 3.5).toFixed(1)}" text-anchor="start" fill="var(--gold)" opacity=".88" font-size="10" font-family="var(--mono)">${esc(fmtHrAxis(hrMax * ratio))}</text>`
+      : '';
     return `<line x1="${padL}" y1="${yy}" x2="${W - padR}" y2="${yy}" stroke="var(--chart-grid)" stroke-width="1"${dash}/>` +
-           `<text x="${padL - 8}" y="${(Number(yy) + 3.5).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="10.5" font-family="var(--mono)">${esc(fmtAxis(tv))}</text>`;
+           `<text x="${padL - 8}" y="${(Number(yy) + 3.5).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="10" font-family="var(--mono)">${esc(leftVal)}</text>` +
+           rightTxt;
   }).join('');
 
-  // 趋势折线与面积填充
-  const pts = series.map((x, i) => [cxOf(i), yOf(x.coin)]);
-  const lineD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
-  const areaD = `${lineD} L${pts[pts.length - 1][0].toFixed(1)},${baseY.toFixed(1)} L${pts[0][0].toFixed(1)},${baseY.toFixed(1)} Z`;
+  // 获币坐标点 & 30 根柱子
+  const pts = series.map((x, i) => [cxOf(i), maxVal > 0 ? yOf(x.coin) : baseY]);
+  const hrPts = series.map((x, i) => (x.ths > 0 ? [cxOf(i), yHrOf(x.ths)] : null));
 
-  // 30 根柱子
   const barsSvg = series.map((x, i) => {
     const isToday = (x.day === today) || (i === N - 1);
     const isPeak = (i === maxIdx && x.coin > 0);
     const bx = (cxOf(i) - barW / 2).toFixed(1);
-    const by = yOf(x.coin);
+    const by = maxVal > 0 ? yOf(x.coin) : baseY;
     const bh = x.coin > 0 ? Math.max(3, baseY - by) : 2;
     const ry = x.coin > 0 ? (baseY - bh).toFixed(1) : (baseY - 2).toFixed(1);
     const fill = x.coin <= 0 ? 'var(--chart-grid)' : (isToday ? 'url(#c30Today)' : 'url(#c30Bar)');
     const peakMark = isPeak
-      ? `<circle cx="${cxOf(i).toFixed(1)}" cy="${Math.max(padT - 5, by - 7).toFixed(1)}" r="3.2" fill="#f59e0b" stroke="var(--card)" stroke-width="1.5"/>`
+      ? `<circle cx="${cxOf(i).toFixed(1)}" cy="${Math.max(padT - 4, by - 6).toFixed(1)}" r="2.8" fill="#10b981" stroke="var(--card)" stroke-width="1.5"/>`
       : '';
     return `<rect class="coin30-bar" data-bi="${i}" x="${bx}" y="${ry}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3.5" fill="${fill}"/>${peakMark}`;
   }).join('');
 
-  // 日均虚线 + 标注
+  // 无算力采样时沿用获币浅色面积+折线；有算力时用琥珀色折线叠加展示算力走势（避免双线打架）
+  let overlaySvg = '';
+  if (!hasThs && maxVal > 0) {
+    const lineD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+    const areaD = `${lineD} L${pts[pts.length - 1][0].toFixed(1)},${baseY.toFixed(1)} L${pts[0][0].toFixed(1)},${baseY.toFixed(1)} Z`;
+    overlaySvg =
+      `<path d="${areaD}" fill="url(#c30Area)" pointer-events="none"/>` +
+      `<path d="${lineD}" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".78" pointer-events="none"/>`;
+  } else if (hasThs) {
+    // 分段折线：缺失算力采样的历史日期保持诚实断口，不硬拉回 0
+    const segs = [];
+    let cur = [];
+    hrPts.forEach(p => {
+      if (p) cur.push(p);
+      else if (cur.length) { segs.push(cur); cur = []; }
+    });
+    if (cur.length) segs.push(cur);
+
+    const hrAreas = segs.filter(s => s.length >= 2).map(s => {
+      const d = s.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+      return `<path d="${d} L${s[s.length - 1][0].toFixed(1)},${baseY.toFixed(1)} L${s[0][0].toFixed(1)},${baseY.toFixed(1)} Z" fill="url(#c30HrArea)" pointer-events="none"/>`;
+    }).join('');
+    const hrLines = segs.filter(s => s.length >= 2).map(s => {
+      const d = s.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+      return `<path d="${d}" fill="none" stroke="#f59e0b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`;
+    }).join('');
+    const hrDots = hrPts.map(p => p
+      ? `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.8" fill="var(--card)" stroke="#f59e0b" stroke-width="1.8" pointer-events="none"/>`
+      : ''
+    ).join('');
+    overlaySvg = hrAreas + hrLines + hrDots;
+  }
+
+  // 日均获币虚线 + 左侧内嵌标签（避开右侧算力刻度）
   let avgSvg = '';
-  if (avg30 > 0) {
+  if (avg30 > 0 && maxVal > 0) {
     const ay = yOf(avg30);
     const lbl = `日均 ${fmtAxis(avg30)}`;
-    const pillW = Math.max(58, lbl.length * 7.2 + 12);
-    const pillX = W - padR - pillW;
-    const pillY = Math.max(2, ay - 19);
+    const pillW = Math.max(58, lbl.length * 7 + 12);
+    const pillX = padL + 6;
+    const pillY = Math.max(padT + 1, ay - 18);
     avgSvg =
-      `<line x1="${padL}" y1="${ay.toFixed(1)}" x2="${W - padR}" y2="${ay.toFixed(1)}" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="5 4" opacity=".88"/>` +
-      `<g transform="translate(${pillX.toFixed(1)},${pillY.toFixed(1)})">` +
-        `<rect width="${pillW.toFixed(1)}" height="16" rx="4" fill="#f59e0b" opacity=".15"/>` +
-        `<text x="${(pillW / 2).toFixed(1)}" y="11.5" text-anchor="middle" fill="#d97706" font-size="10" font-weight="650" font-family="var(--mono)">${esc(lbl)}</text>` +
+      `<line x1="${padL}" y1="${ay.toFixed(1)}" x2="${W - padR}" y2="${ay.toFixed(1)}" stroke="#3b82f6" stroke-width="1.3" stroke-dasharray="4 4" opacity=".58" pointer-events="none"/>` +
+      `<g transform="translate(${pillX.toFixed(1)},${pillY.toFixed(1)})" pointer-events="none">` +
+        `<rect width="${pillW.toFixed(1)}" height="16" rx="4" fill="var(--card)" stroke="#3b82f6" stroke-opacity=".35" stroke-width="1"/>` +
+        `<text x="${(pillW / 2).toFixed(1)}" y="11.5" text-anchor="middle" fill="var(--blue-ink)" font-size="9.8" font-weight="650" font-family="var(--mono)">${esc(lbl)}</text>` +
       `</g>`;
   }
 
@@ -1611,29 +1702,32 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
   // 透明交互热区（支持鼠标悬停、触屏点击与键盘焦点）
   const hitsSvg = series.map((x, i) => {
     const hx = (padL + stepX * i).toFixed(1);
-    const label = `${x.day} 获币 ${num(x.coin, 4)} ${coinUnit}`;
+    const hrDesc = x.ths > 0 ? `，日均算力 ${num(x.ths, 1)} TH/s` : '';
+    const label = `${x.day} 获币 ${num(x.coin, 4)} ${coinUnit}${hrDesc}`;
     return `<rect class="coin30-hit" data-i="${i}" tabindex="0" role="button" aria-label="${esc(label)}" x="${hx}" y="${padT}" width="${stepX.toFixed(1)}" height="${plotH}" fill="transparent"/>`;
   }).join('');
 
   chartEl.innerHTML =
-    `<svg class="coin30-svg" id="coin30Svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="近 30 天每日获币趋势图">` +
+    `<svg class="coin30-svg" id="coin30Svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="近 30 天每日获币与算力融合趋势图">` +
       `<defs>` +
-        `<linearGradient id="c30Bar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity=".92"/><stop offset="100%" stop-color="#60a5fa" stop-opacity=".28"/></linearGradient>` +
+        `<linearGradient id="c30Bar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity=".9"/><stop offset="100%" stop-color="#60a5fa" stop-opacity=".26"/></linearGradient>` +
         `<linearGradient id="c30Today" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#10b981" stop-opacity="1"/><stop offset="100%" stop-color="#34d399" stop-opacity=".35"/></linearGradient>` +
         `<linearGradient id="c30Area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity=".14"/><stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/></linearGradient>` +
+        `<linearGradient id="c30HrArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f59e0b" stop-opacity=".14"/><stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/></linearGradient>` +
       `</defs>` +
+      axisCapsSvg +
       gridSvg +
-      `<path d="${areaD}" fill="url(#c30Area)" pointer-events="none"/>` +
       barsSvg +
-      `<path d="${lineD}" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".78" pointer-events="none"/>` +
       avgSvg +
+      overlaySvg +
       `<line id="coin30Guide" x1="0" y1="${padT}" x2="0" y2="${baseY}" stroke="var(--brand)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0" pointer-events="none"/>` +
-      `<circle id="coin30Dot" cx="0" cy="0" r="4.5" fill="var(--brand)" stroke="var(--card)" stroke-width="2" opacity="0" pointer-events="none"/>` +
+      `<circle id="coin30Dot" cx="0" cy="0" r="4.2" fill="var(--brand)" stroke="var(--card)" stroke-width="2" opacity="0" pointer-events="none"/>` +
+      `<circle id="coin30HrDot" cx="0" cy="0" r="4.8" fill="#f59e0b" stroke="var(--card)" stroke-width="2" opacity="0" pointer-events="none"/>` +
       xTicksSvg +
       hitsSvg +
     `</svg>`;
 
-  _coin30State = { series, today, coinUnit, cnyRate, maxIdx, W, H, pts, walletPools: (t && t.wallet_pools) || {} };
+  _coin30State = { series, today, coinUnit, cnyRate, maxIdx, W, H, pts, hrPts, walletPools: (t && t.wallet_pools) || {} };
   _bindCoin30Events();
 }
 
@@ -1643,6 +1737,7 @@ function _bindCoin30Events() {
   const tip = $('coin30Tip');
   const guide = $('coin30Guide');
   const dot = $('coin30Dot');
+  const hrDot = $('coin30HrDot');
   if (!svg || !body || !tip || !_coin30State) return;
 
   const showIdx = (idx) => {
@@ -1650,6 +1745,7 @@ function _bindCoin30Events() {
     if (!st || idx < 0 || idx >= st.series.length) return;
     const item = st.series[idx];
     const [px, py] = st.pts[idx];
+    const hp = st.hrPts ? st.hrPts[idx] : null;
 
     svg.classList.add('has-hover');
     svg.querySelectorAll('.coin30-bar.active').forEach(el => el.classList.remove('active'));
@@ -1657,12 +1753,32 @@ function _bindCoin30Events() {
     if (bar) bar.classList.add('active');
 
     if (guide) { guide.setAttribute('x1', px.toFixed(1)); guide.setAttribute('x2', px.toFixed(1)); guide.setAttribute('opacity', '.85'); }
-    if (dot) { dot.setAttribute('cx', px.toFixed(1)); dot.setAttribute('cy', py.toFixed(1)); dot.setAttribute('opacity', '1'); }
+    if (dot) {
+      if (item.coin > 0) {
+        dot.setAttribute('cx', px.toFixed(1)); dot.setAttribute('cy', py.toFixed(1)); dot.setAttribute('opacity', '1');
+      } else {
+        dot.setAttribute('opacity', '0');
+      }
+    }
+    if (hrDot) {
+      if (hp) {
+        hrDot.setAttribute('cx', hp[0].toFixed(1)); hrDot.setAttribute('cy', hp[1].toFixed(1)); hrDot.setAttribute('opacity', '1');
+      } else {
+        hrDot.setAttribute('opacity', '0');
+      }
+    }
 
     const isToday = item.day === st.today;
     const isPeak = idx === st.maxIdx && item.coin > 0;
     const badges = (isToday ? '<span class="badge">今日</span>' : '') + (isPeak ? '<span class="badge pk">最高</span>' : '');
     const cnyLine = st.cnyRate > 0 && item.coin > 0 ? `<div class="ts">≈ ¥${num(item.coin * st.cnyRate, 2)}</div>` : '';
+    let hrLine = '';
+    if (item.ths > 0) {
+      const eff = item.coin > 0 ? `<span class="eff">${num(item.coin / item.ths, 5)} ${esc(st.coinUnit)}/TH</span>` : '';
+      hrLine = `<div class="thr">算力 ${num(item.ths, 1)} TH/s${eff}</div>`;
+    } else if (st.hrPts && st.hrPts.some(Boolean)) {
+      hrLine = `<div class="ts" style="color:#94a3b8">算力：暂无历史采样</div>`;
+    }
     let poolLine = '';
     if (item.pools) {
       const entries = Object.keys(item.pools).filter(p => item.pools[p] > 0);
@@ -1677,14 +1793,15 @@ function _bindCoin30Events() {
     tip.innerHTML =
       `<div class="td">${esc(item.day)}${badges}</div>` +
       `<div class="tv">${num(item.coin, 4)} ${esc(st.coinUnit)}</div>` +
-      cnyLine + poolLine;
+      cnyLine + hrLine + poolLine;
     tip.style.display = 'block';
 
-    // 将提示框精准定位在柱子上方，并限制在容器宽度内不裁切
+    // 将提示框精准定位在柱子与算力点的较高处上方，并限制在容器宽度内不裁切
     const rect = svg.getBoundingClientRect();
     const xPx = (px / st.W) * rect.width;
-    const yPx = (py / st.H) * rect.height;
-    const halfW = (tip.offsetWidth || 120) / 2 + 6;
+    const topY = hp ? Math.min(py, hp[1]) : py;
+    const yPx = (topY / st.H) * rect.height;
+    const halfW = (tip.offsetWidth || 130) / 2 + 6;
     const clampedX = Math.max(halfW, Math.min(rect.width - halfW, xPx));
     tip.style.left = clampedX.toFixed(1) + 'px';
     tip.style.top = Math.max(36, yPx).toFixed(1) + 'px';
@@ -1695,6 +1812,7 @@ function _bindCoin30Events() {
     svg.querySelectorAll('.coin30-bar.active').forEach(el => el.classList.remove('active'));
     if (guide) guide.setAttribute('opacity', '0');
     if (dot) dot.setAttribute('opacity', '0');
+    if (hrDot) hrDot.setAttribute('opacity', '0');
     tip.style.display = 'none';
   };
 
@@ -1726,6 +1844,7 @@ document.addEventListener('click', e => {
     }
     const g = $('coin30Guide'); if (g) g.setAttribute('opacity', '0');
     const d = $('coin30Dot'); if (d) d.setAttribute('opacity', '0');
+    const hd = $('coin30HrDot'); if (hd) hd.setAttribute('opacity', '0');
   }
 });
 

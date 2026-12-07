@@ -238,9 +238,45 @@ check("近30天序列保留分池拆分",
       str(wrd[-1].get("pools") if wrd else None))
 _html_src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                               "server", "static", "index.html"), encoding="utf-8").read()
-check("群控首页包含近30天趋势图容器与渲染函数",
-      'id="coin30Box"' in _html_src and "function renderCoin30Chart(" in _html_src and "function toggleTheme(" in _html_src)
+check("群控首页包含近30天获币与算力融合趋势图",
+      'id="coin30Box"' in _html_src and "function renderCoin30Chart(" in _html_src
+      and "coin30HrDot" in _html_src and "function toggleTheme(" in _html_src)
 srv._wallet_map = {}
+
+# 8b. daily_hashrate 归档 + samples 实时合并 + 多用户隔离
+import sqlite3 as _sq3
+import tempfile as _tf
+_hr_tmp = _tf.mktemp(suffix=".db", prefix="daily_hr_")
+_hc = _sq3.connect(_hr_tmp)
+_hc.row_factory = _sq3.Row
+_hc.executescript("""
+CREATE TABLE samples(rig TEXT NOT NULL, ts REAL NOT NULL, ths REAL);
+CREATE TABLE daily_hashrate(day TEXT NOT NULL, rig TEXT NOT NULL, ths REAL NOT NULL, updated_at REAL, PRIMARY KEY(day, rig));
+""")
+_d10_str = time.strftime("%Y-%m-%d", time.gmtime(now + TZ8 - 10 * 86400))
+# 历史归档：10 天前 rigA=120, rigB=80；今日旧归档 rigA=50（应被实时 samples 覆盖为 100）
+_hc.execute("INSERT INTO daily_hashrate(day,rig,ths,updated_at) VALUES(?,?,?,?)", (_d10_str, "rigA", 120.0, now))
+_hc.execute("INSERT INTO daily_hashrate(day,rig,ths,updated_at) VALUES(?,?,?,?)", (_d10_str, "rigB", 80.0, now))
+_hc.execute("INSERT INTO daily_hashrate(day,rig,ths,updated_at) VALUES(?,?,?,?)", (today_str, "rigA", 50.0, now))
+# 实时 samples：今日 rigA 两次采样 (90, 110) → 均值 100；rigB 一次 60
+_hc.execute("INSERT INTO samples(rig,ts,ths) VALUES('rigA', ?, 90.0)", (today0 + 1800,))
+_hc.execute("INSERT INTO samples(rig,ts,ths) VALUES('rigA', ?, 110.0)", (today0 + 3600,))
+_hc.execute("INSERT INTO samples(rig,ts,ths) VALUES('rigB', ?, 60.0)", (today0 + 3600,))
+_hc.commit()
+try:
+    _d30_start = time.strftime("%Y-%m-%d", time.gmtime(now + TZ8 - 29 * 86400))
+    _all_hr = srv.daily_hashrate_map(_hc, _d30_start, vis=None)
+    check("历史归档第10天合计算力=200", abs(_all_hr.get(_d10_str, 0) - 200.0) < 1e-6, str(_all_hr.get(_d10_str)))
+    check("今日实时 samples 覆盖归档，合计=160", abs(_all_hr.get(today_str, 0) - 160.0) < 1e-6, str(_all_hr.get(today_str)))
+    _vis_a = srv.daily_hashrate_map(_hc, _d30_start, vis={"rigA"})
+    check("多用户隔离仅统计可见矿机(rigA)", abs(_vis_a.get(_d10_str, 0) - 120.0) < 1e-6 and abs(_vis_a.get(today_str, 0) - 100.0) < 1e-6, str(_vis_a))
+    check("空可见集合返回空字典", srv.daily_hashrate_map(_hc, _d30_start, vis=set()) == {})
+    srv.rollup_daily_hashrate(_hc)
+    _rolled = _hc.execute("SELECT ths FROM daily_hashrate WHERE day=? AND rig='rigA'", (today_str,)).fetchone()
+    check("rollup_daily_hashrate 正确回写今日均值 100", _rolled is not None and abs(_rolled[0] - 100.0) < 1e-6, str(tuple(_rolled) if _rolled else None))
+finally:
+    _hc.close()
+    os.remove(_hr_tmp)
 
 # 9. daily_payload：打款记录按天并入时同样去重（共用钱包不翻倍）
 srv._wallet_map = {
