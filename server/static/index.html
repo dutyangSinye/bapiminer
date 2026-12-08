@@ -2419,19 +2419,25 @@ function render() {
 
   renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending);
 
-  let gpus = 0, working = 0, standby = 0, offline = 0;
+  let gpuOnline = 0, gpuWorking = 0, gpuStandby = 0, gpuOffline = 0;
   const kernels = new Set(), pools = new Set();
   f.rigs.forEach(r => {
     const s = r.snapshot || {}, m0 = (s.miners || [])[0] || {};
+    const nGpu = (s.gpus || []).length;
     if (r.status === 'online') {
-      if (m0.alive) working++; else standby++;
-      gpus += (s.gpus || []).length;
-    } else offline++;
+      gpuOnline += nGpu;
+      if (m0.alive) gpuWorking += nGpu; else gpuStandby += nGpu;
+    } else {
+      gpuOffline += nGpu;
+    }
     if (m0.type) kernels.add(m0.type);
     if (m0.pool) pools.add(m0.pool.replace(/^stratum\+?(tcp|ssl):\/\//, '').split('/')[0]);
   });
-  $('k8').innerHTML = `${gpus}<small> 张卡</small>`;
-  $('k8m').innerHTML = `<span style="color:var(--down)">${working}</span> 工作中 / <span style="color:#b26a00">${standby}</span> 待机 / <span style="color:var(--up)">${offline}</span> 离线`;
+  const gpuTotal = gpuOnline + gpuOffline;
+  $('k8').innerHTML = gpuOffline > 0
+    ? `${gpuOnline}<small>/${gpuTotal} 张卡</small>`
+    : `${gpuOnline}<small> 张卡</small>`;
+  $('k8m').innerHTML = `<span style="color:var(--down)">${gpuWorking}</span> 工作中 / <span style="color:var(--gold)">${gpuStandby}</span> 待机 / <span style="color:var(--up)">${gpuOffline}</span> 离线`;
 
   fillSelect('fKernel', kernels);
   fillSelect('fPool', pools);
