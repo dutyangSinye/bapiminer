@@ -2029,7 +2029,7 @@ function rigCard(r) {
     ? `<span class="income wna" title="正在拉取钱包数据">${icWallet}拉取中</span>`
     : r.wallet.unpaid_supported === false
       ? `<span class="income wna" title="${esc(r.wallet.pool_brand || '')} 不提供余额查询接口">待付不可查</span>`
-      : `<span class="income wbal" title="矿池钱包未支付余额 · 起付线 ${num(r.wallet.threshold, 2)} ${esc((r.wallet.coin || '').toUpperCase())}${(r.wallet.rewards || {}).today ? ' · 今日收益 ' + num(r.wallet.rewards.today, 4) + ' ' + esc((r.wallet.coin || '').toUpperCase()) : ''}">${icWallet}${num(r.wallet.total, 4)} ${esc((r.wallet.coin || '').toUpperCase())} · ${num(r.wallet.pct, 0)}%<span class="wbar"><i style="width:${walletPct}%"></i></span></span>`) : '';
+      : `<span class="income wbal" title="矿池未支付 ${num(r.wallet.total, 4)} ${esc((r.wallet.coin || '').toUpperCase())}（已确认 ${num(r.wallet.confirmed || 0, 4)} · 待成熟 ${num(r.wallet.unconfirmed || 0, 4)}）· 起付线 ${num(r.wallet.threshold, 2)} ${esc((r.wallet.coin || '').toUpperCase())}${(r.wallet.rewards || {}).today ? ' · 今日到账 ' + num(r.wallet.rewards.today, 4) + ' ' + esc((r.wallet.coin || '').toUpperCase()) : ''}">${icWallet}${num(r.wallet.total, 4)} ${esc((r.wallet.coin || '').toUpperCase())} · ${num(r.wallet.pct, 0)}%<span class="wbar"><i style="width:${walletPct}%"></i></span></span>`) : '';
   // 离线时长用 offline_since（服务端判定的掉线时刻）更准 ——
   // last_seen 是最后一次心跳，两者可能差一个上报周期。
   const offSec = offlineSecs(r);
@@ -2373,6 +2373,7 @@ function render() {
       $('kwm').textContent = noApiAll
         ? `${brands.join('、') || '该池'} 无公开余额接口 · 收益自动打进钱包，明细看下方「实际收入」`
         : '正在拉取链上数据…';
+      $('kwm').title = $('kwm').textContent;
     } else {
       const tot = ready.reduce((s, w) => s + (w.total || 0), 0);
       const uni = coins.length === 1 ? coins[0].toUpperCase() : 'MIX';
@@ -2383,16 +2384,22 @@ function render() {
       // 未在该池挖（没查过）的池不显示，避免「0.0000」误导
       const wp = t.wallet_pools || {};
       const up = Object.keys(wp).map(p => wp[p].unpaid_supported === true
-        ? `${esc(wp[p].name)} ${num(wp[p].unpaid || 0, 4)}`
-        : (wp[p].unpaid_supported === false ? `${esc(wp[p].name)}不可查` : null)
+        ? `${wp[p].name} ${num(wp[p].unpaid || 0, 4)}`
+        : (wp[p].unpaid_supported === false ? `${wp[p].name}不可查` : null)
       ).filter(Boolean);
-      $('kwm').textContent = `已确认 ${num(cf, 4)} · 确认中 ${num(uc, 4)}`
+      const fullKw = `已确认 ${num(cf, 4)} · 待成熟 ${num(uc, 4)}`
         + (pend ? ` · ${pend} 个钱包拉取中` : '')
-        + (up.length ? ` · 待付 ${up.join(' / ')}` : '');
+        + (up.length ? ` · ${up.join(' / ')}` : '');
+      const showPools = up.length > 1 || up.some(s => s.includes('不可查'));
+      $('kwm').textContent = `已确认 ${num(cf, 4)} · 待成熟 ${num(uc, 4)}`
+        + (pend ? ` · ${pend} 个钱包拉取中` : '')
+        + (showPools ? ` · ${up.join(' / ')}` : '');
+      $('kwm').title = fullKw;
     }
   } else {
     $('kw').innerHTML = '—';
     $('kwm').textContent = '等待矿机上报钱包地址';
+    $('kwm').title = '';
   }
 
   // ---- 收益第二排：矿池实收（payouts 真实打款）为主，算力估算为辅

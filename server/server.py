@@ -1491,9 +1491,61 @@ def rate_meta_for(model):
 # （prlscan.com）看到的数字一致；balance 接口仍然实时，继续用于「矿池未支付」。
 
 _wallet_tx_cache = {}     # wallet -> (ts, [交易])
+_pool_hint_cache = {}     # (kind, wallet) -> (ts, meta, data)
+_POOL_HINT_TTL = 300      # 矿池打款对照缓存（秒）
 _wallet_lock = threading.Lock()
 _wallet_map = {}   # rig -> {coin, wallet, total, confirmed, unconfirmed, threshold, pct, last_active, ts}
 _wallet_ts = 0.0
+
+
+def _parse_pearlhash_balance(d, coin="prl"):
+    """解析 pearlhash.xyz /api/account/{wallet} 返回的余额、待成熟奖励与 Auto Payment 流水。"""
+    if not isinstance(d, dict):
+        d = {}
+    coin_l = (coin or "prl").lower()
+    btxs = d.get("balance_transactions")
+    if not isinstance(btxs, list):
+        btxs = []
+    settled = 0.0
+    last_active = 0
+    auto_payments = []
+    for x in btxs:
+        if not isinstance(x, dict):
+            continue
+        ct = (x.get("coin_type") or "").lower()
+        if ct and ct not in ("pearl", coin_l):
+            continue
+        try:
+            amt = float(x.get("amount") or 0)
+        except (TypeError, ValueError):
+            continue
+        settled += amt
+        try:
+            ts_ms = int(x.get("timestamp") or 0)
+        except (TypeError, ValueError):
+            ts_ms = 0
+        if ts_ms > last_active:
+            last_active = ts_ms
+        if amt < 0 and "auto payment" in (x.get("reason") or "").lower() and ts_ms > 0:
+            auto_payments.append((ts_ms / 1000.0, round(-amt, 8)))
+    pr = d.get("pending_rewards") if isinstance(d.get("pending_rewards"), dict) else {}
+    try:
+        unconfirmed = float(pr.get("total_pending_prl") or 0) if coin_l == "prl" else 0.0
+    except (TypeError, ValueError):
+        unconfirmed = 0.0
+    confirmed = max(0.0, round(settled, 6))
+    unconfirmed = max(0.0, round(unconfirmed, 6))
+    threshold = 1.0
+    pct = round(min(100.0, (confirmed / threshold) * 100.0), 1)
+    return {
+        "confirmed": confirmed,
+        "unconfirmed": unconfirmed,
+        "total": round(confirmed + unconfirmed, 6),
+        "threshold": threshold,
+        "pct": pct,
+        "last_active": last_active,
+        "auto_payments": auto_payments,
+    }
 
 
 def pool_coin(pool_url):
@@ -1514,17 +1566,32 @@ def wallet_fetch_one(coin, wallet, pool_url=""):
     而不是把别的池（甚至已停更的旧池）数字冒充成当前池的待付。
     """
     brand = pool_brand_of(pool_url) or ("kryptex" if not pool_url else "")
+    w_clean = (wallet or "").strip()
     base = {"coin": coin, "pool_brand": brand, "ts": time.time()}
     tpl = POOL_BALANCE_API.get(brand)
-    if not tpl:
+    if not tpl or (brand == "pearlhash" and (coin or "prl").lower() != "prl"):
         base.update({"unpaid_supported": False, "total": None, "confirmed": None,
                      "unconfirmed": None, "threshold": None, "pct": None,
                      "last_active": 0})
         return base
-    url = tpl.format(coin=coin, wallet=quote(wallet.strip()))
-    req = urllib.request.Request(url, headers={"User-Agent": "bapiminer/1.0"})
+    url = tpl.format(coin=coin, wallet=quote(w_clean))
+    req = urllib.request.Request(url, headers={"User-Agent": "bapiminer/1.0",
+                                               "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=20) as r:
         d = json.loads(r.read().decode("utf-8"))
+    if brand == "pearlhash":
+        ph = _parse_pearlhash_balance(d, coin)
+        _pool_hint_cache[("pearlhash", w_clean)] = (time.time(), 0.0, ph["auto_payments"])
+        base.update({
+            "unpaid_supported": True,
+            "total": ph["total"],
+            "confirmed": ph["confirmed"],
+            "unconfirmed": ph["unconfirmed"],
+            "threshold": ph["threshold"],
+            "pct": ph["pct"],
+            "last_active": ph["last_active"],
+        })
+        return base
     base.update({
         "unpaid_supported": True,
         "total": round(float(d.get("total") or 0), 6),
@@ -1604,17 +1671,131 @@ _TX_POOL_NAMES = (("pearlhash", "PearlHash"), ("kryptex", "Kryptex"),
                   ("luckypool", "LuckyPool"))
 
 
-def tx_pool(t):
-    """链上打款交易的来源池：prlscan 的 type_label 形如「PearlHash payout」。
-    识别不出归「其它」（自定义池/直接转账）。"""
+def _tx_utc_ts(t):
+    """解析链上浏览器交易时间字符串为 UTC Unix 时间戳，失败返回 0.0。"""
+    try:
+        dt = datetime.strptime((t.get("time") or "")[:19], "%Y-%m-%dT%H:%M:%S")
+        return dt.replace(tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
+def _fetch_kryptex_payout_txids(coin, wallet, since_ts=0.0, max_pages=8):
+    """拉取 Kryptex 矿池打款记录的 txid 集合，用于修正浏览器漏标（Batch payout/空标签）。"""
+    w = (wallet or "").strip()
+    now = time.time()
+    key = ("kryptex", "%s:%s" % ((coin or "prl").lower(), w))
+    hit = _pool_hint_cache.get(key)
+    if hit and (now - hit[0]) < _POOL_HINT_TTL and (hit[1] <= since_ts or since_ts <= 0):
+        return hit[2]
+    txids = set()
+    covered_since = now
+    for page in range(1, max_pages + 1):
+        url = "https://pool.kryptex.com/%s/api/v1/miner/payouts/%s?page=%d" % (
+            (coin or "prl").lower(), quote(w), page)
+        req = urllib.request.Request(url, headers={"User-Agent": "bapiminer/1.0",
+                                                   "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        rows = (d.get("results") or []) if isinstance(d, dict) else []
+        if not rows:
+            covered_since = 0.0
+            break
+        oldest_in_page = None
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            txid = (row.get("txid") or "").strip()
+            if txid:
+                txids.add(txid)
+            try:
+                pts = float(row.get("date") or 0)
+            except (TypeError, ValueError):
+                pts = 0.0
+            if pts > 0 and (oldest_in_page is None or pts < oldest_in_page):
+                oldest_in_page = pts
+        if oldest_in_page is not None and oldest_in_page < covered_since:
+            covered_since = oldest_in_page
+        if not (isinstance(d, dict) and d.get("next")):
+            covered_since = 0.0
+            break
+        if since_ts > 0 and oldest_in_page is not None and oldest_in_page < since_ts:
+            break
+    _pool_hint_cache[key] = (now, covered_since, txids)
+    return txids
+
+
+def _get_pearlhash_payouts(wallet):
+    """获取 PearlHash 账户 Auto Payment（时间, 金额）列表，优先复用余额拉取缓存。"""
+    w = (wallet or "").strip()
+    now = time.time()
+    key = ("pearlhash", w)
+    hit = _pool_hint_cache.get(key)
+    if hit and (now - hit[0]) < _POOL_HINT_TTL:
+        return hit[2]
+    url = POOL_BALANCE_API["pearlhash"].format(wallet=quote(w))
+    req = urllib.request.Request(url, headers={"User-Agent": "bapiminer/1.0",
+                                               "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        d = json.loads(r.read().decode("utf-8"))
+    ph = _parse_pearlhash_balance(d, "prl")
+    _pool_hint_cache[key] = (now, 0.0, ph["auto_payments"])
+    return ph["auto_payments"]
+
+
+def resolve_pool_hints(coin, wallet, txs):
+    """仅当链上存在「其它」入账且有识别需求时，向 Kryptex / PearlHash 取打款对照表。"""
+    if (coin or "").lower() != "prl" or not txs:
+        return {}
+    unknown = [t for t in txs
+               if isinstance(t, dict) and float(t.get("received_grains") or 0) > 0
+               and tx_pool(t)[0] == "other"]
+    if not unknown:
+        return {}
+    ts_list = [ts for ts in (_tx_utc_ts(t) for t in unknown) if ts > 0]
+    min_ts = min(ts_list) if ts_list else 0.0
+    kx_txids = set()
+    try:
+        kx_txids = _fetch_kryptex_payout_txids(coin, wallet, since_ts=max(0.0, min_ts - 86400))
+    except Exception:  # noqa: BLE001
+        pass
+    rem = [t for t in unknown if (t.get("txid") or "").strip() not in kx_txids]
+    ph_pays = []
+    if rem:
+        try:
+            ph_pays = _get_pearlhash_payouts(wallet)
+        except Exception:  # noqa: BLE001
+            pass
+    return {"kryptex_txids": kx_txids, "pearlhash_payouts": ph_pays}
+
+
+def tx_pool(t, pool_hints=None):
+    """链上打款交易的来源池：优先读 prlscan 的 type_label（如「PearlHash payout」）；
+    遇到漏标（「Batch payout」或空标签）时用 pool_hints 对照 Kryptex txid 与 PearlHash 付款流水，
+    仍无法识别归「其它」（人工转账等）。"""
     lab = (t.get("type_label") or "").lower() if isinstance(t, dict) else ""
     for pid, name in _TX_POOL_NAMES:
         if pid in lab:
             return pid, name
+    if isinstance(pool_hints, dict) and isinstance(t, dict):
+        txid = (t.get("txid") or "").strip()
+        if txid and txid in (pool_hints.get("kryptex_txids") or ()):
+            return "kryptex", "Kryptex"
+        ph_pays = pool_hints.get("pearlhash_payouts") or ()
+        if ph_pays:
+            try:
+                amt = float(t.get("received_grains") or 0) / 1e8
+            except (TypeError, ValueError):
+                amt = 0.0
+            cts = _tx_utc_ts(t)
+            if amt > 0 and cts > 0:
+                for pts, pamt in ph_pays:
+                    if abs(pamt - amt) <= 0.0001 and -120.0 <= (cts - pts) <= 3600.0:
+                        return "pearlhash", "PearlHash"
     return "other", "其它"
 
 
-def chain_income_stats(txs):
+def chain_income_stats(txs, pool_hints=None):
     """链上交易 -> 收入统计（按北京时间归集，收到即计入）。
 
     返回 {total, h24, today, yesterday, d7, d30, count, days,
@@ -1635,10 +1816,9 @@ def chain_income_stats(txs):
     for t in txs or []:
         try:
             amt = float(t.get("received_grains") or 0) / 1e8
-            dt = datetime.strptime((t.get("time") or "")[:19], "%Y-%m-%dT%H:%M:%S")
-            ts = dt.replace(tzinfo=timezone.utc).timestamp()
         except (TypeError, ValueError, AttributeError):
             continue
+        ts = _tx_utc_ts(t)
         if amt <= 0 or ts <= 0:
             continue
         stats["count"] += 1
@@ -1656,7 +1836,7 @@ def chain_income_stats(txs):
         day = time.strftime("%Y-%m-%d", time.gmtime(ts + TZ8))
         stats["days"][day] = stats["days"].get(day, 0.0) + amt
         # ---- 按打款来源池归集（vminers 式分池口径）----
-        pid, pname = tx_pool(t)
+        pid, pname = tx_pool(t, pool_hints=pool_hints)
         p = stats["pools"].setdefault(pid, {"name": pname, "total": 0.0, "h24": 0.0,
                                             "today": 0.0, "yesterday": 0.0,
                                             "d7": 0.0, "d30": 0.0})
@@ -1702,16 +1882,26 @@ def wallet_loop():
                 uniq.setdefault((coin, r["wallet"].strip(), brand), []).append(r["name"])
             got = {}
             chain_cache = {}
-            for (coin, wallet, brand), names in uniq.items():
+            # pearlhash 先跑，顺带把 Auto Payment 流水放进 _pool_hint_cache，避免重复请求
+            ordered_uniq = sorted(uniq.items(), key=lambda kv: (0 if kv[0][2] == "pearlhash" else 1, kv[0]))
+            for (coin, wallet, brand), names in ordered_uniq:
                 try:
                     purl = _rig_pool_url(next(r for r in rows if r["name"] == names[0]))
-                    w = wallet_fetch_one(coin, wallet, purl)
+                    try:
+                        w = wallet_fetch_one(coin, wallet, purl)
+                    except Exception as e:  # noqa: BLE001
+                        print("[wallet] %s@%s 余额拉取失败: %s" % (wallet[:12], brand or "-", e), flush=True)
+                        w = {"coin": coin, "pool_brand": brand, "ts": time.time(),
+                             "unpaid_supported": False, "total": None, "confirmed": None,
+                             "unconfirmed": None, "threshold": None, "pct": None,
+                             "last_active": 0}
                     w["wallet"] = wallet
                     # 链上收益/打款与池无关：同一钱包整轮只拉一次，多池共用
                     if wallet not in chain_cache:
                         try:
-                            chain_cache[wallet] = chain_income_stats(
-                                wallet_chain_txs(coin, wallet))
+                            raw_txs = wallet_chain_txs(coin, wallet)
+                            hints = resolve_pool_hints(coin, wallet, raw_txs)
+                            chain_cache[wallet] = chain_income_stats(raw_txs, pool_hints=hints)
                         except Exception as e:  # noqa: BLE001
                             chain_cache[wallet] = None
                             print("[wallet] %s 链上交易拉取失败: %s" % (wallet[:12], e), flush=True)
@@ -1805,7 +1995,9 @@ def wallet_set(rig, wallet):
             w = wallet_fetch_one(coin, wallet, _rig_pool_url(r))
             w["wallet"] = wallet
             try:
-                inc = chain_income_stats(wallet_chain_txs(coin, wallet))
+                raw_txs = wallet_chain_txs(coin, wallet)
+                hints = resolve_pool_hints(coin, wallet, raw_txs)
+                inc = chain_income_stats(raw_txs, pool_hints=hints)
                 w["paid"] = inc
                 w["rewards"] = {k: inc[k] for k in
                                 ("today", "yesterday", "d7", "d30",
@@ -2524,8 +2716,8 @@ KERNEL_KEYS = ("SRBMiner-MULTI", "BzMiner", "WildRig")
 # region 分级口径见 miner_client.py：cn 大陆 / hmt 港澳台 / abroad 海外。
 POOL_BRANDS = [
     {
-        "id": "kryptex", "name": "Kryptex", "fee": "1%",
-        "note": "多币种平台，PRL 节点覆盖最广，支持 TLS（同主机 8048）",
+        "id": "kryptex", "name": "Kryptex", "fee": "PPS+ 3%",
+        "note": "多币种平台，PRL 节点覆盖最广，支持 TLS（同主机 8048）；默认 PPS+（SOLO 1%）",
         "nodes": [
             {"label": "中国香港", "region": "hmt", "geo": "香港 · 九龙",
              "host": "prl-hk.kryptex.network", "port": 7048},
@@ -2621,10 +2813,10 @@ def pool_brand_of(url):
 
 
 # 矿池「未支付余额」查询 API（按品牌）。只有提供公开按钱包查询接口的池才列在这里；
-# 未列入的池（如 PearlHash——无公开余额 API 且中控网络不可达）返回
-# unpaid_supported=False，看板标注「待付不可查」，而不是拿别的池的数字冒充。
+# 未列入的池（如 K1Pool / F2Pool 等）返回 unpaid_supported=False，看板标注「待付不可查」。
 POOL_BALANCE_API = {
     "kryptex": "https://pool.kryptex.com/{coin}/api/v1/miner/balance/{wallet}",
+    "pearlhash": "https://pearlhash.xyz/api/account/{wallet}",
 }
 
 
@@ -3482,24 +3674,27 @@ class Handler(BaseHTTPRequestHandler):
                 items = hit[1][:limit]
             else:
                 try:
-                    raw = wallet_chain_txs("prl", wallet, pages=1)
+                    raw = wallet_chain_txs("prl", wallet, pages=1 if limit <= 100 else 2)
                 except Exception as e:  # noqa: BLE001
                     return self._json({"ok": False, "error": "链上接口失败：%s" % e}, 502)
+                hints = resolve_pool_hints("prl", wallet, raw)
                 items = []
                 for t in raw:
                     try:
                         amt = float(t.get("received_grains") or 0) / 1e8
                         sent = float(t.get("sent_grains") or 0) / 1e8
-                        dt = datetime.strptime((t.get("time") or "")[:19], "%Y-%m-%dT%H:%M:%S")
-                        ts = dt.replace(tzinfo=timezone.utc).timestamp()
                     except (TypeError, ValueError, AttributeError):
                         continue
+                    ts = _tx_utc_ts(t)
+                    if ts <= 0:
+                        continue
+                    pid, pname = tx_pool(t, pool_hints=hints)
                     items.append({
                         "ts": ts, "time": t.get("time") or "",
                         "amount": round(amt, 8), "sent": round(sent, 8),
                         "direction": "in" if amt >= sent else "out",
                         "delta": round(amt - sent, 8),
-                        "pool": (tx_pool(t)[1]), "pool_id": tx_pool(t)[0],
+                        "pool": pname, "pool_id": pid,
                         "type_label": t.get("type_label") or "",
                         "txid": t.get("txid") or "", "block_height": t.get("block_height"),
                         "status": t.get("status") or "", "is_coinbase": bool(t.get("is_coinbase")),

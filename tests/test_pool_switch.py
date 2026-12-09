@@ -301,7 +301,8 @@ def unit_suite():
           and not srv.valid_pool_url("stratum+tcp://h:0"))
     cat = srv.pool_catalog_payload()
     check("srv catalog", cat["ok"] and len(cat["brands"]) == 6 and
-          cat["brands"][0]["nodes"][0]["url"] == "stratum+tcp://prl-hk.kryptex.network:7048")
+          cat["brands"][0]["nodes"][0]["url"] == "stratum+tcp://prl-hk.kryptex.network:7048"
+          and "3%" in (cat["brands"][0].get("fee") or ""))
     check("srv kernel keys", srv.KERNEL_KEYS == ("SRBMiner-MULTI", "BzMiner", "WildRig"))
 
     # ---- 链上打款来源池识别（prlscan type_label）----
@@ -317,10 +318,10 @@ def unit_suite():
           and srv.pool_brand_of("stratum+tcp://pool.example.com:3333") == ""
           and srv.pool_brand_of("") == "")
 
-    # ---- 待付按品牌分发：无公开余额 API 的池明确返回不可查 ----
-    w = srv.wallet_fetch_one("prl", "prl1abc", "stratum+tcp://pool.pearlhash.xyz:9000")
-    check("srv unpaid pearlhash", w["unpaid_supported"] is False
-          and w["total"] is None and w["pool_brand"] == "pearlhash", w)
+    # ---- 待付按品牌分发：无公开余额 API 的池明确返回不可查（如 K1Pool） ----
+    w = srv.wallet_fetch_one("prl", "prl1abc", POOL_B)
+    check("srv unpaid unsupported", w["unpaid_supported"] is False
+          and w["total"] is None and w["pool_brand"] == "k1pool", w)
 
     class _FakeResp(object):
         def __init__(self, d):
@@ -336,13 +337,31 @@ def unit_suite():
             return False
 
     _orig = srv.urllib.request.urlopen
-    srv.urllib.request.urlopen = lambda req, timeout=20: _FakeResp(
-        {"total": 3.52, "confirmed": 3.0, "unconfirmed": 0.52,
-         "threshold": 10, "reached_pct": 35})
+    srv._pool_hint_cache.clear()
     try:
+        srv.urllib.request.urlopen = lambda req, timeout=20: _FakeResp(
+            {"total": 3.52, "confirmed": 3.0, "unconfirmed": 0.52,
+             "threshold": 10, "reached_pct": 35})
         w = srv.wallet_fetch_one("prl", "prl1abc", POOL_A)
         check("srv unpaid kryptex", w["unpaid_supported"] is True
               and abs(w["total"] - 3.52) < 1e-9 and w["pool_brand"] == "kryptex", w)
+
+        # ---- PearlHash 余额解析：已结算 + 待成熟 pending_rewards ----
+        now_ms = int(time.time() * 1000)
+        srv.urllib.request.urlopen = lambda req, timeout=20: _FakeResp({
+            "balance_transactions": [
+                {"amount": 1.912091, "reason": "Epoch credit", "timestamp": now_ms - 7200000, "coin_type": "pearl"},
+                {"amount": -1.153727, "reason": "Auto Payment", "timestamp": now_ms - 600000, "coin_type": "pearl"},
+            ],
+            "pending_rewards": {"total_pending_prl": 2.461396, "total_pending_mdl": 0},
+        })
+        wp = srv.wallet_fetch_one("prl", "prl1abc", "stratum+tcp://pool.pearlhash.xyz:9000")
+        check("srv unpaid pearlhash", wp["unpaid_supported"] is True
+              and wp["pool_brand"] == "pearlhash"
+              and abs(wp["confirmed"] - 0.758364) < 1e-6
+              and abs(wp["unconfirmed"] - 2.461396) < 1e-6
+              and abs(wp["total"] - 3.21976) < 1e-6
+              and wp["threshold"] == 1.0 and abs(wp["pct"] - 75.8) < 0.2, wp)
     finally:
         srv.urllib.request.urlopen = _orig
 
@@ -383,6 +402,45 @@ def unit_suite():
     dp = inc["days_pool"].get(day) or {}
     check("srv inc days_pool", abs(dp.get("pearlhash", 0) - 1.0) < 1e-6
           and abs(dp.get("kryptex", 0) - 0.5) < 1e-6, dp)
+
+    # ---- 链上漏标修正（resolve_pool_hints + tx_pool + chain_income_stats）----
+    def _hint_tx(ts_sec, grains, label, txid):
+        import datetime as _dt
+        t = _dt.datetime.utcfromtimestamp(ts_sec)
+        return {"time": t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "received_grains": grains, "type_label": label, "txid": txid}
+
+    ph_pay_ts = today0 + 3600
+    raw_hint = [
+        _hint_tx(today0 + 1000, int(1.022149e8), "Batch payout", "tx_kx_batch"),
+        _hint_tx(today0 + 2000, int(1.054759e8), "", "tx_kx_empty"),
+        _hint_tx(ph_pay_ts + 300, int(1.076172e8), "", "tx_ph_empty"),
+        _hint_tx(today0 + 5000, int(10.0e8), "", "tx_manual"),
+    ]
+    srv._pool_hint_cache.clear()
+    srv.urllib.request.urlopen = lambda req, timeout=15: _FakeResp(
+        {"next": None, "results": [
+            {"txid": "tx_kx_batch", "date": str(int(today0 + 900))},
+            {"txid": "tx_kx_empty", "date": str(int(today0 + 1900))},
+        ]} if "kryptex.com" in req.full_url else {
+            "balance_transactions": [
+                {"amount": -1.076172, "reason": "Auto Payment",
+                 "timestamp": int(ph_pay_ts * 1000), "coin_type": "pearl"},
+            ],
+            "pending_rewards": {"total_pending_prl": 0},
+        }
+    )
+    try:
+        hints = srv.resolve_pool_hints("prl", "prl1hinttest", raw_hint)
+    finally:
+        srv.urllib.request.urlopen = _orig
+    inc_h = srv.chain_income_stats(raw_hint, pool_hints=hints)
+    check("srv hints reclassify kryptex",
+          abs(inc_h["pools"]["kryptex"]["today"] - (1.022149 + 1.054759)) < 1e-6, inc_h["pools"])
+    check("srv hints reclassify pearlhash",
+          abs(inc_h["pools"]["pearlhash"]["today"] - 1.076172) < 1e-6, inc_h["pools"])
+    check("srv hints keep manual as other",
+          abs(inc_h["pools"]["other"]["today"] - 10.0) < 1e-6, inc_h["pools"])
 
 
 POOL_A = "stratum+tcp://prl-hk.kryptex.network:7048"

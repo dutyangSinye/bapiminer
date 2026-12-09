@@ -373,8 +373,8 @@ REGION_CN, REGION_HMT, REGION_ABROAD = "cn", "hmt", "abroad"
 
 POOL_BRANDS = [
     {
-        "id": "kryptex", "name": "Kryptex", "fee": "1%",
-        "note": "多币种平台，PRL 节点覆盖最广，支持 TLS（同主机 8048）",
+        "id": "kryptex", "name": "Kryptex", "fee": "PPS+ 3%",
+        "note": "多币种平台，PRL 节点覆盖最广，支持 TLS（同主机 8048）；默认 PPS+（SOLO 1%）",
         "nodes": [
             {"label": "中国香港", "region": REGION_HMT, "geo": "香港 · 九龙",
              "host": "prl-hk.kryptex.network", "port": 7048},
