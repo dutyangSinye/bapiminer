@@ -2284,6 +2284,53 @@ function maskWallet(a) {
   return s.slice(0, 8) + '••••••••••' + s.slice(-6);
 }
 
+function poolBrandLabel(bid) {
+  const b = ((S.pools && S.pools.brands) || []).find(x => x.id === bid);
+  if (b && b.name) return b.name;
+  const m = { kryptex: 'Kryptex', pearlhash: 'PearlHash', luckypool: 'LuckyPool',
+              k1pool: 'K1Pool', f2pool: 'F2Pool', herominers: 'HeroMiners', alphapool: 'AlphaPool' };
+  return m[bid] || bid || '其它';
+}
+
+function walletGroupUnpaidTag(rs, coin) {
+  // 同一钱包挂在多个矿池时，按 (币种, 矿池品牌) 去重合并各池独立待付余额
+  const byPool = new Map();
+  rs.forEach(r => {
+    const w = r.wallet;
+    if (!w || !w.wallet) return;
+    const pk = `${w.coin || ''}|${w.pool_brand || ''}`;
+    if (!byPool.has(pk)) byPool.set(pk, w);
+  });
+  const poolWallets = [...byPool.values()];
+  if (!poolWallets.length) return '';
+  const ready = poolWallets.filter(w => w.total != null);
+  const unsupported = poolWallets.filter(w => w.unpaid_supported === false);
+  const pendingCnt = poolWallets.filter(w => w.pending === true).length;
+  if (!ready.length) {
+    if (unsupported.length === poolWallets.length) {
+      return '<span class="tag" title="组内矿池暂不提供余额查询接口">待付不可查</span>';
+    }
+    return pendingCnt ? '<span class="tag">待付拉取中…</span>' : '';
+  }
+  if (poolWallets.length === 1) {
+    const w0 = ready[0];
+    const cf = w0.confirmed || 0, uc = w0.unconfirmed || 0;
+    return `<span class="tag wb" title="已确认 ${num(cf, 4)} · 待成熟 ${num(uc, 4)} · 起付线 ${num(w0.threshold, 2)} ${coin}">待付 ${num(w0.total, 4)} ${coin} · ${num(w0.pct, 0)}%</span>`;
+  }
+  const sumTot = ready.reduce((s, w) => s + (w.total || 0), 0);
+  const sumCf = ready.reduce((s, w) => s + (w.confirmed || 0), 0);
+  const sumUc = ready.reduce((s, w) => s + (w.unconfirmed || 0), 0);
+  const parts = poolWallets.map(w => {
+    const name = esc(poolBrandLabel(w.pool_brand));
+    if (w.total != null) return `${name} ${num(w.total, 4)}`;
+    if (w.unpaid_supported === false) return `${name} 不可查`;
+    return `${name} 拉取中`;
+  });
+  const tip = `已确认 ${num(sumCf, 4)} · 待成熟 ${num(sumUc, 4)}`
+    + (unsupported.length ? ' · 不支持查询的池未计入合计' : '');
+  return `<span class="tag wb" title="${tip}">待付 ${num(sumTot, 4)} ${coin}（${parts.join(' + ')}）</span>`;
+}
+
 // 矿机列表渲染：普通模式直接铺卡片；勾选「按钱包分组」后按钱包聚合，
 // 每组一个组头（脱敏地址 + 台数/在线/合计算力功耗 + 待付余额）+ 组内矿机卡片
 function renderRigs(list) {
@@ -2301,8 +2348,7 @@ function renderRigs(list) {
     const pw = rs.reduce((a, r) => a + ((r.snapshot || {}).power || 0), 0);
     const online = rs.filter(r => r.status === 'online').length;
     const w0 = rs[0].wallet || {};
-    const coin = (w0.coin || 'prl').toUpperCase();
-    const brands = new Set(rs.map(r => (r.wallet || {}).pool_brand || ''));
+    const coin = esc((w0.coin || 'prl').toUpperCase());
     const label = k === '_none' ? '（未设置钱包）' : esc(maskWallet(k));
     const onlineDot = online === rs.length ? 'on' : online ? 'mid' : 'off';
     out.push(`<div class="wgroup-hd"><span class="dot ${onlineDot}"></span>` +
@@ -2312,9 +2358,7 @@ function renderRigs(list) {
       `<span class="tag">${coin}</span>` +
       `<span class="tag">${rs.length} 台 · ${online} 在线</span>` +
       `<span class="tag">${num(ths, 1)} TH/s · ${num(pw, 0)} W</span>` +
-      // 同钱包同池才显示待付余额（跨池余额不互通，混池显示会误导）
-      (w0.total != null && brands.size === 1
-        ? `<span class="tag wb">待付 ${num(w0.total, 4)} ${coin} · ${num(w0.pct, 0)}%</span>` : '') +
+      walletGroupUnpaidTag(rs, coin) +
       `</div>`);
     out.push(...rs.map(rigCard));
   }
@@ -2333,10 +2377,9 @@ function render() {
     const b = (r.wallet && r.wallet.pool_brand) || '';
     if (b) _pb.add(b);
   });
-  const _pn = { kryptex: 'Kryptex', pearlhash: 'PearlHash', luckypool: 'LuckyPool' };
   const _pl = [..._pb];
   $('k2m').textContent = 'PRL ' + (_pl.length === 0 ? '实测'
-    : _pl.length === 1 ? (_pn[_pl[0]] || _pl[0]) + ' 实测'
+    : _pl.length === 1 ? poolBrandLabel(_pl[0]) + ' 实测'
       : `${_pl.length} 池实测`);
   $('k3').innerHTML = `${num(t.power / 1000, 2)}<small>kW</small>`;
   $('k3m').textContent = 'GPU 板功耗合计';

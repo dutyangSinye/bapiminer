@@ -241,6 +241,9 @@ _html_src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__
 check("群控首页包含近30天获币与算力融合趋势图",
       'id="coin30Box"' in _html_src and "function renderCoin30Chart(" in _html_src
       and "coin30HrDot" in _html_src and "function toggleTheme(" in _html_src)
+check("按钱包分组支持同钱包多矿池待付汇总展示",
+      "function walletGroupUnpaidTag(" in _html_src
+      and "walletGroupUnpaidTag(rs, coin)" in _html_src)
 srv._wallet_map = {}
 
 # 8b. daily_hashrate 归档 + samples 实时合并 + 多用户隔离
