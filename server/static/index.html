@@ -113,7 +113,7 @@
   --bg:#f3f6fb;--card:#ffffff;--card-2:#f8fafd;
   --card-grad:linear-gradient(180deg,#ffffff 0%,#fbfdff 100%);
   --line:#e2e8f2;--line-soft:#edf2f8;
-  --text:#0f172a;--text-2:#3b4963;--muted:#5c6b82;--faint:#74839a;
+  --text:#0f172a;--text-2:#3b4963;--muted:#4b5a72;--faint:#5f6f86;
   --brand:#10b981;--brand-ink:#047857;--brand-soft:#ecfdf5;--brand-ring:rgba(16,185,129,.18);
   --blue:#2563eb;--blue-ink:#1d4ed8;--blue-soft:#eff6ff;
   --up:#ef4444;--up-ink:#b91c1c;--up-soft:#fef2f2;
@@ -134,7 +134,7 @@ html[data-theme="dark"]{
   --bg:#0b1120;--card:#131c2e;--card-2:#1a253b;
   --card-grad:linear-gradient(180deg,#162035 0%,#121a2b 100%);
   --line:#25334d;--line-soft:#1d2a40;
-  --text:#f1f5f9;--text-2:#cbd5e1;--muted:#94a3b8;--faint:#64748b;
+  --text:#f1f5f9;--text-2:#cbd5e1;--muted:#a8b9d0;--faint:#8fa3bf;
   --brand:#22c55e;--brand-ink:#4ade80;--brand-soft:rgba(34,197,94,.14);--brand-ring:rgba(34,197,94,.24);
   --blue:#60a5fa;--blue-ink:#93c5fd;--blue-soft:rgba(59,130,246,.16);
   --up:#f87171;--up-ink:#fca5a5;--up-soft:rgba(239,68,68,.15);
@@ -456,9 +456,9 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .alert-row:first-of-type{border-top:none}
 .alert-row b{color:var(--text);font-weight:650}
 .sev{font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;letter-spacing:.04em;flex:none}
-.sev.crit{background:var(--up-soft);color:#c02e2e;box-shadow:0 0 0 1px rgba(239,68,68,.14) inset}
-.sev.warn{background:var(--gold-soft);color:#9a6407;box-shadow:0 0 0 1px rgba(245,158,11,.16) inset}
-.sev.info{background:var(--blue-soft);color:#2563bf;box-shadow:0 0 0 1px rgba(59,130,246,.14) inset}
+.sev.crit{background:var(--up-soft);color:var(--up-ink);box-shadow:0 0 0 1px rgba(239,68,68,.2) inset}
+.sev.warn{background:var(--gold-soft);color:var(--gold-ink);box-shadow:0 0 0 1px rgba(245,158,11,.22) inset}
+.sev.info{background:var(--blue-soft);color:var(--blue-ink);box-shadow:0 0 0 1px rgba(59,130,246,.2) inset}
 .alert-row .tm{color:var(--faint);font-size:11.5px;font-variant-numeric:tabular-nums}
 .alert-row .sp{flex:1}
 .alert-row button{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:3px 10px;
@@ -470,7 +470,8 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 /* ---------- 矿机卡片 ---------- */
 .rigs{display:grid;grid-template-columns:repeat(auto-fill,minmax(392px,1fr));gap:14px}
 .rig{background:var(--card-grad);border:1px solid var(--line);border-radius:var(--radius);
-  box-shadow:var(--shadow);padding:17px 19px 15px;position:relative;
+  box-shadow:var(--shadow);padding:17px 18px 14px;position:relative;
+  display:flex;flex-direction:column;
   transition:transform .16s ease-out,box-shadow .16s ease-out,border-color .16s ease-out}
 @media (hover: hover){
   .rig:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg);border-color:rgba(16,185,129,.28)}
@@ -483,12 +484,12 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 /* 卡片头 · 主身份行：状态点 + 矿机名 + 高频操作。
    矿机名独占可伸缩空间，操作组固定宽 —— 保证名字不因控件数量漂移而被截断。 */
 .rig-hd{display:flex;align-items:center;gap:8px;margin-bottom:5px;flex-wrap:nowrap}
-.rig-hd .nm{font-weight:700;font-size:15px;letter-spacing:-.2px;flex:1 1 auto;min-width:0;
+.rig-hd .nm{font-weight:730;font-size:15.5px;letter-spacing:-.02em;flex:1 1 auto;min-width:0;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rig-hd .dot{width:8px;height:8px;border-radius:50%;flex:none}
-.rig-hd .dot.on{background:var(--down);box-shadow:0 0 0 3px rgba(16,185,129,.16)}
-.rig-hd .dot.off{background:var(--up);box-shadow:0 0 0 3px rgba(239,68,68,.16)}
-.rig-acts{display:flex;align-items:center;gap:6px;flex:none}
+.rig-hd .dot.on{background:var(--down);box-shadow:0 0 0 3px rgba(16,185,129,.18)}
+.rig-hd .dot.off{background:var(--up);box-shadow:0 0 0 3px rgba(239,68,68,.18)}
+.rig-acts{display:flex;align-items:center;gap:5px;flex:none}
 .rig-acts .btn.mini{padding:5px 9px}
 .rig-acts .btn.ico{padding:5px 8px;font-size:14px;line-height:1;font-weight:700;color:var(--muted)}
 .rig-acts .btn.ico:hover{color:var(--text)}
@@ -508,10 +509,10 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .rig-menu-item b{grid-area:t;font-weight:600;line-height:1.3}
 .rig-menu-item span{grid-area:s;font-size:11px;color:var(--muted);font-weight:400;line-height:1.4}
 .rig-menu-item> :first-child{grid-area:ic}
-.rig-menu-item i{grid-area:ic;font-style:normal;font-size:13px;line-height:1;
-  text-align:center;color:var(--muted)}
-.rig-menu-item.danger i{color:#d43f3f}
-.rig-menu-item.danger b{color:#d43f3f}
+.rig-menu-item i{grid-area:ic;font-style:normal;display:inline-flex;align-items:center;justify-content:center;
+  color:var(--muted)}
+.rig-menu-item.danger i{color:var(--up-ink)}
+.rig-menu-item.danger b{color:var(--up-ink)}
 .rig-menu-item.danger:hover{background:var(--up-soft)}
 /* 卡片头 · 元信息行：归属 / 机器标识 / 冲突告警。
    与主身份行分层，次要信息不再与矿机名争抢同一行的宽度。
@@ -529,10 +530,15 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
   margin-bottom:10px}
 .rig-tags .tag{line-height:16px}
 .tag{font-size:10.5px;padding:2px 7px;border-radius:6px;font-weight:600;letter-spacing:.01em;
-  background:var(--card-2);color:var(--text-2);border:1px solid var(--line);white-space:nowrap}
+  background:var(--card-2);color:var(--text-2);border:1px solid var(--line);white-space:nowrap;
+  display:inline-flex;align-items:center;gap:4px}
 .tag.miner{background:var(--purple-soft);color:var(--purple-ink);border-color:rgba(124,58,237,.22)}
 .tag.miner.dead{background:var(--up-soft);color:var(--up-ink);border-color:rgba(239,68,68,.24)}
 .tag.gm{background:var(--gold-soft);color:var(--gold-ink);border-color:rgba(245,158,11,.28)}
+.tag.ok{background:var(--brand-soft);color:var(--brand-ink);border-color:var(--brand-ring)}
+.tag.warn{background:var(--gold-soft);color:var(--gold-ink);border-color:rgba(245,158,11,.28)}
+.tag.info{background:var(--blue-soft);color:var(--blue-ink);border-color:rgba(59,130,246,.22)}
+.tag.err{background:var(--up-soft);color:var(--up-ink);border-color:rgba(239,68,68,.24)}
 /* 归属徽标：形态上与矿机名（粗体黑字）明确区分 —— 圆形首字母头像 + 常规字重用户名。
    头像是「人/账号」的形态信号，比人字 emoji 更紧凑，也避免 emoji 的跨平台字形漂移。 */
 .tag.own{display:inline-flex;align-items:center;gap:5px;padding:1px 8px 1px 2px;line-height:16px}
@@ -541,47 +547,53 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .tag.own .un{font-weight:600;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 未归属 = 空槽待填，用虚线描边表达「未占用」；中性色而非告警色，避免满屏未绑定时变成噪音墙。
    语义不靠颜色单独承载：虚线/实线 + 文案 + 位置三重线索。 */
-.tag.own.free{background:transparent;color:var(--muted);border-style:dashed;border-color:#b8c4d6;
+.tag.own.free{background:transparent;color:var(--muted);border-style:dashed;border-color:var(--line);
   padding:1px 8px;font-weight:600}
-/* 机器标识：技术性字段（非状态），用等宽字体 + 更弱的灰，区别于状态徽标 */
-.tag.mid{font-family:var(--mono);font-size:10px;letter-spacing:0;color:var(--faint);
-  background:transparent;border-color:var(--line-soft);padding:1px 6px}
-.btn.mini.gm-on{border-color:#fbe3b2;color:#9a6407;background:#fffcf3}
-.btn.mini.gm-on:hover{background:#fff8e6}
+/* 机器标识：技术性字段（非状态），用等宽字体 + 适中对比度，区别于状态徽标 */
+.tag.mid{font-family:var(--mono);font-size:10.5px;letter-spacing:0;color:var(--muted);
+  background:var(--card-2);border-color:var(--line-soft);padding:1px 6px}
+.btn.mini.gm-on{border-color:rgba(245,158,11,.35);color:var(--gold-ink);background:var(--gold-soft)}
+@media (hover: hover){
+  .btn.mini.gm-on:hover:not(:disabled){border-color:rgba(245,158,11,.5);background:var(--gold-soft)}
+}
 /* 算力数字块：只承载「数字 + 单位」。型号与收益各自另置，
    避免长型号（如 RTX 5080 Laptop GPU）把同一行的其他内容挤走。 */
 .big{display:flex;align-items:baseline;gap:6px;margin:0;flex-wrap:nowrap;min-width:0}
 .big b{font-size:26px;font-weight:780;letter-spacing:-.9px;line-height:1.1;flex:none}
 .big span{color:var(--muted);font-size:12px;min-width:0;white-space:nowrap}
-.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-bottom:11px}
-.metric{background:var(--card-2);border:1px solid var(--line-soft);border-radius:10px;padding:8px 10px;min-width:0}
+/* 四宫格按内容比例分配列宽：温度/风扇、运行时长略宽，避免 74°C / 65% 与 11小时45分 被截断 */
+.metrics{display:grid;grid-template-columns:minmax(0,.80fr) minmax(0,1.15fr) minmax(0,.91fr) minmax(0,1.14fr);gap:6px;margin-bottom:10px}
+.metric{background:var(--card-2);border:1px solid var(--line-soft);border-radius:10px;padding:7px 8px;min-width:0}
+.metric.hot{border-color:rgba(239,68,68,.28);background:var(--up-soft)}
+.metric.warm{border-color:rgba(245,158,11,.26)}
 .metric .k{font-size:10px;color:var(--muted);font-weight:600;letter-spacing:.02em;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.metric .v{font-size:13.5px;font-weight:680;margin-top:2px;white-space:nowrap;letter-spacing:-.2px;
+.metric .v{font-size:13px;font-weight:680;margin-top:2px;white-space:nowrap;letter-spacing:-.025em;
   overflow:hidden;text-overflow:ellipsis}
-.spark{width:100%;height:46px;display:block;border-radius:8px}
-/* 曲线区标题：说明这条线是什么（算力走势），右侧给运行时长 */
-.spark-wrap{margin-bottom:2px}
+.spark{width:100%;height:46px;display:block;border-radius:6px}
+/* 曲线区容器：内嵌遥测微面板 */
+.spark-wrap{background:var(--card-2);border:1px solid var(--line-soft);border-radius:10px;
+  padding:7px 10px 6px;margin-bottom:10px}
 .spark-cap{display:flex;align-items:center;justify-content:space-between;gap:8px;
-  font-size:10px;color:var(--faint);font-weight:600;letter-spacing:.02em;margin-bottom:3px}
-.spark-cap span:last-child{font-variant-numeric:tabular-nums}
-.gpu-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+  font-size:10.5px;color:var(--muted);font-weight:600;letter-spacing:.01em;margin-bottom:4px}
+.spark-cap span:last-child{font-variant-numeric:tabular-nums;font-family:var(--mono);font-size:10px}
+.gpu-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 0 10px}
 .gpu-chip{font-size:11px;color:var(--text-2);background:var(--card-2);border:1px solid var(--line-soft);
-  border-radius:8px;padding:4px 9px;transition:.15s}
+  border-radius:8px;padding:5px 8px;transition:.15s;display:flex;align-items:center;gap:5px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gpu-chip .gidx{font-family:var(--mono);font-size:10px;font-weight:700;color:var(--muted);
+  background:var(--line-soft);border-radius:4px;padding:0 4px;flex:none}
 .gpu-chip b{color:var(--text);font-weight:650}
-.gpu-chip.hot{border-color:#f8d9d9;background:var(--up-soft)}
-.gpu-chip.hot b{color:#c02e2e}
-.rig-ft{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:11px;border-top:1px solid var(--line-soft)}
-.rig-ft .info{font-size:11.5px;color:var(--muted);flex:1;min-width:0;white-space:nowrap;
-  overflow:hidden;text-overflow:ellipsis}
+.gpu-chip .gw{margin-left:auto;color:var(--muted);font-family:var(--mono);font-size:10.5px}
+.gpu-chip.hot{border-color:rgba(239,68,68,.3);background:var(--up-soft)}
+.gpu-chip.hot b{color:var(--up-ink)}
+.rig-ft{display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--line-soft)}
+.rig-ft .info{font-size:11.5px;color:var(--text-2);flex:1;min-width:0;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px}
+.rig-ft .info .pool-nm{color:var(--brand-ink);font-weight:620;display:inline-flex;align-items:center;gap:4px;
+  min-width:0;overflow:hidden;text-overflow:ellipsis}
 .rig-ft .income{font-size:12.5px;font-weight:700;color:var(--brand-ink);background:var(--brand-soft);
-  padding:2px 9px;border-radius:999px;white-space:nowrap;flex:none}
-/* 摘要行：折叠态常驻（算力 / 收益 / 展开按钮）
-   ★ 布局重构：原来是一个 flex 容器塞了「大数字+单位+型号」和「收益/钱包」两组，
-     用 flex-wrap 换行。后果是 —— 同一排里型号短的卡片两组同行、型号长的卡片
-     收益被挤到下一行，导致卡片高度和内部各区块基线全部错位（用户反馈「高度/换行有问题」）。
-   现在改成 grid：算力占左侧自适应列、收益占右侧自适应列，两组各自一行，永不互相挤压。
-   型号从算力块里拆出来，单独放进 sub 行（可截断），不再影响右列。 */
+  padding:3px 9px;border-radius:999px;white-space:nowrap;flex:none;display:inline-flex;align-items:center;gap:5px}
 /* 摘要区：两栏 grid —— 左栏「算力 + 型号」，右栏「收益 + 钱包」。
    ★ 布局重构的原因：原来是一个 flex 容器塞了「大数字+单位+型号」和「收益/钱包」两组，
      用 flex-wrap 换行。后果是同一排里型号短的卡片两组同行、型号长的卡片收益被挤到下一行，
@@ -592,15 +604,22 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
   column-gap:14px;row-gap:6px}
 .rig-sum .sum-l{display:flex;flex-direction:column;gap:2px;min-width:0}
 .rig-sum .big b{font-size:24px}
-.rig-sum .sum-sub{font-size:11px;color:var(--faint);white-space:nowrap;overflow:hidden;
+.rig-sum .sum-sub{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis;min-width:0}
 /* 右栏：收益与钱包上下排，垂直居中对齐左栏算力块 */
-.rig-sum .sum-tags{display:flex;flex-direction:column;align-items:flex-end;gap:4px;
+.rig-sum .sum-tags{display:flex;flex-direction:column;align-items:flex-end;gap:5px;
   min-width:0;max-width:100%}
 /* 徽标本身不换行，宽度不够时省略而不是撑破卡片 */
-.rig-sum .sum-tags .income{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.rig-sum .sum-tags .income{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;
+  font-size:12.5px;font-weight:700;color:var(--brand-ink);background:var(--brand-soft);
+  padding:3px 9px;border-radius:999px;display:inline-flex;align-items:center;gap:5px}
+.rig-sum .sum-tags .income.wbal{background:var(--blue-soft);color:var(--blue-ink);position:relative;overflow:hidden;padding-bottom:4px}
+.rig-sum .sum-tags .income.wbal .wbar{position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(59,130,246,.22)}
+.rig-sum .sum-tags .income.wbal .wbar i{display:block;height:100%;background:var(--blue);border-radius:2px}
+.rig-sum .sum-tags .income.wna{background:transparent;color:var(--muted);border:1px solid var(--line);
+  font-size:11px;font-weight:550;padding:2px 8px}
 /* 详情区：管理员默认收起，个人默认展开 */
-.rig-detail{margin-top:11px;padding-top:0}
+.rig-detail{margin-top:11px;padding-top:0;display:flex;flex-direction:column;flex:1 1 auto}
 .rig-detail[hidden]{display:none}
 /* 展开/收起按钮：放在卡片头操作组里，与「改名/模式/⋯」同处一排 */
 .rig-fold{flex:none}
@@ -660,18 +679,18 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .toolbar .sp{flex:1}
 /* 按钱包分组：组头 = 细线贯穿整行 + 简洁信息行，组间泾渭分明 */
 .wgroup-hd{grid-column:1/-1;display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;
-  margin:26px 0 2px;padding:11px 2px 0;border-top:1px solid #d8e0ea;
+  margin:26px 0 2px;padding:11px 2px 0;border-top:1px solid var(--line);
   font-size:12.5px;color:var(--text-2)}
 .wgroup-hd:first-child{margin-top:2px}
 .wgroup-hd .wm{font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
   font-size:13px;letter-spacing:.2px;color:var(--text);user-select:all}
 .wgroup-hd .dot{width:7px;height:7px;border-radius:50%;flex:none}
 .wgroup-hd .dot.on{background:var(--down);box-shadow:0 0 0 3px rgba(16,185,129,.16)}
-.wgroup-hd .dot.mid{background:#b26a00;box-shadow:0 0 0 3px rgba(178,106,0,.14)}
+.wgroup-hd .dot.mid{background:var(--gold);box-shadow:0 0 0 3px rgba(245,158,11,.18)}
 .wgroup-hd .dot.off{background:var(--up);box-shadow:0 0 0 3px rgba(239,68,68,.16)}
 .wgroup-hd .tag{background:none;border:none;padding:0;font-size:12.5px;color:var(--text-2)}
-.wgroup-hd .tag.wb{color:#2563eb}   /* 待付余额：蓝色文字，不再用底色块 */
-.wgroup-hd .sep2{width:1px;height:12px;background:#d8e0ea;flex:none}
+.wgroup-hd .tag.wb{color:var(--blue-ink)}   /* 待付余额：蓝色文字，不再用底色块 */
+.wgroup-hd .sep2{width:1px;height:12px;background:var(--line);flex:none}
 .toolbar .sep{width:1px;height:22px;background:var(--line);margin:0 2px}
 
 /* ---------- 按天 / 内核行 ---------- */
@@ -694,10 +713,10 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .sel-cb{width:15px;height:15px;cursor:pointer;flex:none;margin-right:1px;accent-color:var(--brand)}
 
 /* ---------- 登录卡 / 杂项 ---------- */
-.errbar{background:var(--up-soft);border:1px solid #f8d9d9;color:#b02b2b;border-radius:12px;
+.errbar{background:var(--up-soft);border:1px solid rgba(239,68,68,.3);color:var(--up-ink);border-radius:12px;
   padding:10px 15px;font-size:12.5px;margin:14px 0;display:none}
 .empty{padding:56px 20px;text-align:center;color:var(--muted);font-size:13px;
-  background:var(--card);border:1px dashed #dde5f1;border-radius:var(--radius)}
+  background:var(--card);border:1px dashed var(--line);border-radius:var(--radius)}
 /* 长期离线折叠提示条：告知有多少台离线矿机被折叠、怎么展开。
    中性色而非告警色 —— 离线超时是常态运营状态，不该看起来像故障。 */
 .fold-tip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
@@ -744,7 +763,7 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .txtab{width:100%;border-collapse:collapse;font-size:12.5px}
 .txtab th{text-align:left;color:var(--muted);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
 .txtab td{padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
-.txtab tr:hover td{background:rgba(0,0,0,.02)}
+.txtab tr:hover td{background:var(--card-2)}
 .txtab .amt{font-variant-numeric:tabular-nums;font-weight:600}
 .txtab .amt.in{color:var(--up)}
 .txtab .txid{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--muted)}
@@ -769,8 +788,8 @@ footer details[open] summary::before{transform:rotate(90deg)}
 footer details[open] summary{margin-bottom:11px}
 footer .notes-body{text-align:left;padding:0 4px}
 ::-webkit-scrollbar{width:10px;height:10px}
-::-webkit-scrollbar-thumb{background:#d8e0ec;border-radius:8px;border:2px solid transparent;background-clip:content-box}
-::-webkit-scrollbar-thumb:hover{background:#c3cee0;background-clip:content-box}
+::-webkit-scrollbar-thumb{background:var(--line);border-radius:8px;border:2px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-thumb:hover{background:var(--faint);background-clip:content-box}
 ::-webkit-scrollbar-track{background:transparent}
 
 @media(max-width:1080px){.kpis{grid-template-columns:repeat(2,1fr)}
@@ -1882,8 +1901,8 @@ function sparkline(hist) {
   const lastSeg = drawable.length ? drawable[drawable.length - 1] : null;
   const dot = lastSeg ? (() => {
     const p = lastSeg[lastSeg.length - 1];
-    return `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="4.2" fill="#10b981" opacity=".16"/>`
-      + `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.2" fill="#0f9d63" stroke="#fff" stroke-width="1"/>`;
+    return `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="4.2" fill="#10b981" opacity=".18"/>`
+      + `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.2" fill="#10b981" stroke="var(--card)" stroke-width="1"/>`;
   })() : '';
   return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:46px;display:block">
     <defs>
@@ -1902,9 +1921,9 @@ function sparkline(hist) {
 function clientVerTag(r) {
   const latest = (S.fleet && S.fleet.total && S.fleet.total.client_latest) || '';
   const ver = r.client_version || '';
-  if (!ver) return '<span class="tag" style="background:#fff3d6;color:#8a5b00" title="旧版客户端未上报版本号">客户端未知 · 建议升级</span>';
-  if (latest && ver !== latest) return `<span class="tag" style="background:#fff3d6;color:#8a5b00" title="群控最新 ${esc(latest)}">客户端 ${esc(ver)} ↑可升级</span>`;
-  return `<span class="tag" style="background:#e8f7ee;color:#1a7f47" title="客户端已是群控最新版">客户端 ${esc(ver)}</span>`;
+  if (!ver) return '<span class="tag warn" title="旧版客户端未上报版本号">客户端未知 · 建议升级</span>';
+  if (latest && ver !== latest) return `<span class="tag warn" title="群控最新 ${esc(latest)}，可点批量升级客户端">客户端 ${esc(ver)} ↑可升级</span>`;
+  return `<span class="tag ok" title="客户端已是群控最新版">客户端 ${esc(ver)}</span>`;
 }
 
 /* 内核展示名 -> catalog 短名（srbminer/bzminer/wildrig）。
@@ -1937,25 +1956,25 @@ function kernelTag(r) {
   // 版本号归一化：容忍 "v0.51.7" / "0.51.7 " 之类差异，只比数字部分
   const norm = v => kernelVerNum(v);
   const cur = norm(s.kernel_ver);
-  if (!cur) return '<span class="tag" style="background:#fff3d6;color:#8a5b00" title="旧版客户端未上报内核版本">内核版本未知 · 建议升级</span>';
+  if (!cur) return '<span class="tag warn" title="旧版客户端未上报内核版本">内核版本未知 · 建议升级</span>';
   const sgn = norm(signed[key]);
   // ① 比签名清单旧：点「升级内核」真的能升
   if (sgn && sgn !== cur) {
-    return `<span class="tag" style="background:#fff3d6;color:#8a5b00" `
+    return `<span class="tag warn" `
       + `title="签名清单 ${esc(signed[key])}，点「升级内核」即可升到该版本">内核 ${esc(cur)} ↑${esc(signed[key])}</span>`;
   }
   // ② 已是最新（清单口径），但上游有新版还没签发 —— 以前这里误显示「可更新」
   const p = pending[key];
   if (p && norm(p.latest) && norm(p.latest) !== cur) {
-    return `<span class="tag" style="background:#eef2ff;color:#3b4fd6" `
+    return `<span class="tag info" `
       + `title="上游 ${esc(p.latest)} 已下载到中控，但签名清单仍为 ${esc(p.signed)}：`
       + `需发布者签发后才可升级（点「升级内核」不会生效）">`
       + `内核 ${esc(cur)} · ${esc(p.latest)} 待签发</span>`;
   }
   if (item && norm(item.version) && norm(item.version) !== cur) {
-    return `<span class="tag" style="background:#fff3d6;color:#8a5b00" title="群控最新 ${esc(item.version)}">内核 ${esc(cur)} ↑可更新</span>`;
+    return `<span class="tag warn" title="群控最新 ${esc(item.version)}">内核 ${esc(cur)} ↑可更新</span>`;
   }
-  return `<span class="tag" style="background:#e8f7ee;color:#1a7f47" title="内核已是最新">内核 ${esc(cur)}</span>`;
+  return `<span class="tag ok" title="内核已是最新">内核 ${esc(cur)}</span>`;
 }
 
 function rigCard(r) {
@@ -1971,13 +1990,20 @@ function rigCard(r) {
   //   再画一条「#0 64°C 53% · 256W」是同一组数字的第二次出现，纯冗余还挤高度。
   //   多卡时才需要逐卡明细（此时四宫格给的是聚合值，看不出是哪张卡热）。
   const gpuChips = gpus.length > 1 ? gpus.map(g =>
-    `<span class="gpu-chip ${g.temp >= 80 ? 'hot' : ''}">#${g.index} <b>${num(g.temp, 0)}°C</b> ${num(g.fan, 0)}% · ${num(g.power, 0)}W</span>`
+    `<span class="gpu-chip ${g.temp >= 80 ? 'hot' : ''}"><span class="gidx">#${g.index}</span><b>${num(g.temp, 0)}°C</b><span>${num(g.fan, 0)}%</span><span class="gw">${num(g.power, 0)}W</span></span>`
   ).join('') : '';
   const conflicts = s.conflicts || [];
   const conflictTag = conflicts.length
-    ? `<span class="tag" style="background:#ffe9e9;color:#b32020" title="本机在跑：${esc(conflicts.join('、'))}，会抢显卡拉低算力">⚠ 其他矿工 ${conflicts.length}</span>`
+    ? `<span class="tag err" title="本机在跑：${esc(conflicts.join('、'))}，会抢显卡拉低算力">⚠ 其他矿工 ${conflicts.length}</span>`
     : '';
   const rejRate = (s.accepted + s.rejected) ? (s.rejected / (s.accepted + s.rejected) * 100) : 0;
+  const maxTemp = gpus.length ? Math.max(...gpus.map(g => Number(g.temp) || 0)) : 0;
+  const maxFan = gpus.length ? Math.max(...gpus.map(g => Number(g.fan) || 0)) : 0;
+  const tempClass = gpus.length ? (maxTemp >= 83 ? 'hot' : (maxTemp >= 78 ? 'warm' : '')) : '';
+  const tempTxt = gpus.length
+    ? `<span style="color:${maxTemp >= 83 ? 'var(--up-ink)' : (maxTemp >= 78 ? 'var(--gold-ink)' : 'inherit')}">${num(maxTemp, 0)}°C</span> / ${num(maxFan, 0)}%`
+    : '—';
+  const upTxt = fmtUptime(s.uptime);
   const compact = COMPACT_CARDS;
   const expanded = rigCardExpanded(r.name);
   const nm = esc(r.name);
@@ -1996,30 +2022,40 @@ function rigCard(r) {
   const disp = esc(r.display_name || r.name);
 
   // 主信息：算力 / 收益 / 钱包 —— 两种模式都常驻
+  const icWallet = '<svg class="svg-ic" style="width:12px;height:12px" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>';
   const incomeChip = s.income_cny_day ? `<span class="income">≈ ¥${num(s.income_cny_day, 0)}/天</span>` : '';
+  const walletPct = r.wallet ? Math.max(0, Math.min(100, Number(r.wallet.pct) || 0)) : 0;
   const walletChip = r.wallet ? (r.wallet.pending
-    ? `<span class="income" style="background:#f3f4f6;color:var(--muted)" title="正在拉取钱包数据">🏦 拉取中</span>`
+    ? `<span class="income wna" title="正在拉取钱包数据">${icWallet}拉取中</span>`
     : r.wallet.unpaid_supported === false
-      ? `<span class="income" style="background:#f3f4f6;color:var(--muted)" title="${esc(r.wallet.pool_brand || '')} 不提供余额查询接口">🏦 待付不可查</span>`
-      : `<span class="income" style="background:#eef4ff" title="矿池钱包未支付余额 · 起付线 ${num(r.wallet.threshold, 2)} ${esc((r.wallet.coin || '').toUpperCase())}${(r.wallet.rewards || {}).today ? ' · 今日收益 ' + num(r.wallet.rewards.today, 4) + ' ' + esc((r.wallet.coin || '').toUpperCase()) : ''}">🏦 ${num(r.wallet.total, 4)} ${esc((r.wallet.coin || '').toUpperCase())} · ${num(r.wallet.pct, 0)}%</span>`) : '';
+      ? `<span class="income wna" title="${esc(r.wallet.pool_brand || '')} 不提供余额查询接口">待付不可查</span>`
+      : `<span class="income wbal" title="矿池钱包未支付余额 · 起付线 ${num(r.wallet.threshold, 2)} ${esc((r.wallet.coin || '').toUpperCase())}${(r.wallet.rewards || {}).today ? ' · 今日收益 ' + num(r.wallet.rewards.today, 4) + ' ' + esc((r.wallet.coin || '').toUpperCase()) : ''}">${icWallet}${num(r.wallet.total, 4)} ${esc((r.wallet.coin || '').toUpperCase())} · ${num(r.wallet.pct, 0)}%<span class="wbar"><i style="width:${walletPct}%"></i></span></span>`) : '';
   // 离线时长用 offline_since（服务端判定的掉线时刻）更准 ——
   // last_seen 是最后一次心跳，两者可能差一个上报周期。
   const offSec = offlineSecs(r);
-  const footInfo = `${on ? '心跳 ' + ago(r.last_seen) : '离线 ' + fmtUptime(offSec) + '前'}${pool ? ' · <span style="color:var(--brand-ink);font-weight:600" title="' + esc(r.pool_url || m0.pool || '') + '">⛏ ' + esc(pool) + '</span>' : ''}${m0.error ? ' · ' + esc(m0.error) : ''}`;
+  const icPool = '<svg class="svg-ic" style="width:12px;height:12px" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>';
+  const footInfo = `<span>${on ? '心跳 ' + ago(r.last_seen) : '离线 ' + fmtUptime(offSec) + '前'}</span>`
+    + (pool ? `<span>·</span><span class="pool-nm" title="${esc(r.pool_url || m0.pool || '')}">${icPool}${esc(pool)}</span>` : '')
+    + (m0.error ? `<span>· ${esc(m0.error)}</span>` : '');
 
   // 头部操作组：两种模式恒定为「改名 / 模式 / 更多」，控件数量与宽度不随模式漂移。
   // 次要操作（重启 / 重置 / 配置）收进「更多」菜单，明细区不再重复承载，保持单一入口。
+  const icEdit = '<svg class="svg-ic" style="width:12.5px;height:12.5px" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  const icGame = '<svg class="svg-ic" style="width:13px;height:13px" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4m-2-2v4m7-1h.01M18 11h.01"/></svg>';
+  const icRe = '<svg class="svg-ic" style="width:14px;height:14px" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+  const icKey = '<svg class="svg-ic" style="width:14px;height:14px" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
+  const icCfg = '<svg class="svg-ic" style="width:14px;height:14px" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
   const btnMain = `
-      <button class="btn mini" onclick="renameRig('${nm}', '${disp}')" >✏️ 改名</button>
-      <button class="btn mini ${gm ? 'gm-on' : ''}" onclick="toggleGM('${nm}', ${gm})"
-        title="${gm ? '恢复挖矿' : '让卡模式'}">${gm ? '🎮 让卡中' : '🎮 模式'}</button>`;
+      <button class="btn mini" type="button" onclick="renameRig('${nm}', '${disp}')" title="修改中控显示名称">${icEdit}改名</button>
+      <button class="btn mini ${gm ? 'gm-on' : ''}" type="button" onclick="toggleGM('${nm}', ${gm})"
+        title="${gm ? '点击恢复挖矿' : '点击进入让卡暂停挖矿'}">${icGame}${gm ? '让卡中' : '模式'}</button>`;
   // 「更多」菜单：次要操作的唯一入口。菜单项带图标 + 文案 + 说明，键盘可达、可 Esc 关闭。
   // 点击项时先关菜单再执行动作：避免菜单关闭时的「归还焦点」与动作的确认框抢焦点。
   const moreMenu = `
       <div class="rig-menu" id="rm-${esc(r.name)}" hidden>
-        <button class="rig-menu-item danger" onclick="closeRigMenu(false);restart('${nm}')"><i>↻</i><b>重启矿机</b><span>立刻重启该机上的挖矿进程</span></button>
-        <button class="rig-menu-item" onclick="closeRigMenu(false);resetToken('${nm}')"><i>🔑</i><b>重置客户端密钥</b><span>重装或更换客户端后报 401 时使用</span></button>
-        <button class="rig-menu-item" onclick="closeRigMenu(false);openCfg('${nm}')"><i>⚙</i><b>配置矿池 / 内核</b><span>更换矿池或切换挖矿内核</span></button>
+        <button class="rig-menu-item danger" onclick="closeRigMenu(false);restart('${nm}')"><i>${icRe}</i><b>重启矿机</b><span>立刻重启该机上的挖矿进程</span></button>
+        <button class="rig-menu-item" onclick="closeRigMenu(false);resetToken('${nm}')"><i>${icKey}</i><b>重置客户端密钥</b><span>重装或更换客户端后报 401 时使用</span></button>
+        <button class="rig-menu-item" onclick="closeRigMenu(false);openCfg('${nm}')"><i>${icCfg}</i><b>配置矿池 / 内核</b><span>更换矿池或切换挖矿内核</span></button>
       </div>`;
 
   return `<div class="rig ${on ? '' : 'offline'} ${compact ? 'mini' : ''}">
@@ -2064,16 +2100,16 @@ function rigCard(r) {
     </div>
     <div class="rig-detail" data-rig-detail="${nm}" ${compact && !expanded ? 'hidden' : ''}>
       <div class="rig-tags">
-        ${gm ? '<span class="tag gm">🎮 游戏模式</span>' : ''}
-        ${r.remote_stop && !gm ? '<span class="tag" style="background:#fdecea;color:#b3261e">⏹ 中控已停止</span>' : ''}
+        ${gm ? '<span class="tag gm">' + icGame + '游戏模式</span>' : ''}
+        ${r.remote_stop && !gm ? '<span class="tag err">⏹ 中控已停止</span>' : ''}
         <span class="tag miner ${mAlive ? '' : 'dead'}">${esc(m0.type || 'miner')} ${mAlive ? '' : '✕ 未响应'}</span>
         ${kernelTag(r)}${clientVerTag(r)}${conflictTag}
       </div>
       <div class="metrics">
-        <div class="metric"><div class="k">功耗</div><div class="v">${num(s.power, 0)} W</div></div>
-        <div class="metric"><div class="k">温度 / 风扇</div><div class="v">${gpus.length ? num(Math.max(...gpus.map(g => g.temp)), 0) + '°C / ' + num(Math.max(...gpus.map(g => g.fan)), 0) + '%' : '—'}</div></div>
-        <div class="metric"><div class="k">有效 / 拒绝</div><div class="v">${num(s.accepted, 0)} / <span style="color:${rejRate > 5 ? 'var(--up)' : 'inherit'}">${num(s.rejected, 0)}</span></div></div>
-        <div class="metric"><div class="k">连续运行</div><div class="v">${fmtUptime(s.uptime)}</div></div>
+        <div class="metric" title="GPU 功耗 ${num(s.power, 0)} W"><div class="k">功耗</div><div class="v">${num(s.power, 0)} W</div></div>
+        <div class="metric ${tempClass}" title="最高温度 ${gpus.length ? num(maxTemp, 0) + '°C / 风扇 ' + num(maxFan, 0) + '%' : '—'}"><div class="k">温度 / 风扇</div><div class="v">${tempTxt}</div></div>
+        <div class="metric" title="有效 ${num(s.accepted, 0)} / 拒绝 ${num(s.rejected, 0)}（拒绝率 ${num(rejRate, 1)}%）"><div class="k">有效 / 拒绝</div><div class="v">${num(s.accepted, 0)} / <span style="color:${rejRate > 5 ? 'var(--up-ink)' : 'inherit'}">${num(s.rejected, 0)}</span></div></div>
+        <div class="metric" title="连续运行时长 ${esc(upTxt)}"><div class="k">连续运行</div><div class="v">${upTxt}</div></div>
       </div>
       <div class="spark-wrap">
         <div class="spark-cap"><span>算力走势</span><span>近 ${(S.fleet && S.fleet.history_hours) || 12} 小时</span></div>
@@ -2232,9 +2268,9 @@ function applyShowAllOffPref() {
   cb.checked = v === '1';
 }
 
-function fillSelect(id, values) {
+function fillSelect(id, values, allLabel = '全部') {
   const el = $(id), cur = el.value;
-  const opts = ['<option value="">全部</option>'].concat(
+  const opts = [`<option value="">${esc(allLabel)}</option>`].concat(
     Array.from(values).sort().map(v => `<option value="${esc(v)}">${esc(v)}</option>`));
   el.innerHTML = opts.join('');
   if (cur && Array.from(values).includes(cur)) el.value = cur;
@@ -2275,10 +2311,10 @@ function renderRigs(list) {
       `<span class="sep2"></span>` +
       `<span class="tag">${coin}</span>` +
       `<span class="tag">${rs.length} 台 · ${online} 在线</span>` +
-      `<span class="tag">⛏ ${num(ths, 1)} TH/s · ${num(pw, 0)} W</span>` +
+      `<span class="tag">${num(ths, 1)} TH/s · ${num(pw, 0)} W</span>` +
       // 同钱包同池才显示待付余额（跨池余额不互通，混池显示会误导）
       (w0.total != null && brands.size === 1
-        ? `<span class="tag wb">🏦 待付 ${num(w0.total, 4)} ${coin} · ${num(w0.pct, 0)}%</span>` : '') +
+        ? `<span class="tag wb">待付 ${num(w0.total, 4)} ${coin} · ${num(w0.pct, 0)}%</span>` : '') +
       `</div>`);
     out.push(...rs.map(rigCard));
   }
@@ -2289,7 +2325,7 @@ function render() {
   const f = S.fleet, t = f.total;
   $('k1').innerHTML = `${t.online}<small>/${f.rigs.length} 台</small>`;
   $('k1m').textContent = (f.rigs.length - t.online ? `${f.rigs.length - t.online} 台离线` : '全部在线')
-    + (t.gamemode ? ` · 🎮 ${t.gamemode} 台让卡中` : '');
+    + (t.gamemode ? ` · ${t.gamemode} 台让卡中` : '');
   $('k2').innerHTML = `${num(t.ths, 1)}<small>TH/s</small>`;
   // 口径跟着实际在用的矿池走：全在 Kryptex 就写 Kryptex，混池写「N 池实测」
   const _pb = new Set();
@@ -2439,8 +2475,8 @@ function render() {
     : `${gpuOnline}<small> 张卡</small>`;
   $('k8m').innerHTML = `<span style="color:var(--down)">${gpuWorking}</span> 工作中 / <span style="color:var(--gold)">${gpuStandby}</span> 待机 / <span style="color:var(--up)">${gpuOffline}</span> 离线`;
 
-  fillSelect('fKernel', kernels);
-  fillSelect('fPool', pools);
+  fillSelect('fKernel', kernels, '全部内核');
+  fillSelect('fPool', pools, '全部矿池');
 
   // ---- 矿机卡片（筛选 + 搜索）
   const kv = $('fKernel').value, pv = $('fPool').value,
@@ -2488,7 +2524,7 @@ function render() {
   if (K && K.catalog && Object.keys(K.catalog).length) {
     $('kernelBox').style.display = 'block';
     const _pendTags = Object.entries(K.pending || {}).map(([n, p]) =>
-      `<span class="tag" style="background:#eef2ff;color:#3b4fd6;margin-left:6px" `
+      `<span class="tag info" style="margin-left:6px" `
       + `title="已下载但未签发，点升级不会生效">${esc(n)} ${esc(p.latest)} 待签发</span>`).join('');
     $('kernelChecked').innerHTML = (K.checked
       ? esc(new Date(K.checked * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' 检查')
@@ -2506,7 +2542,7 @@ function render() {
       const targetV = signedV || k.version;
       const pend = (K.pending || {})[name] || null;
       const pendingRow = pend
-        ? `<span class="tag" style="background:#eef2ff;color:#3b4fd6" title="运行 tools/kernel_release.py 签发后即可升级">`
+        ? `<span class="tag info" title="运行 tools/kernel_release.py 签发后即可升级">`
           + `上游 ${esc(pend.latest)} 待签发${pend.downloaded ? '（已下载）' : '（未下载）'}</span>`
         : '';
       const stale = users.filter(r => {
@@ -2515,7 +2551,7 @@ function render() {
         return kernelVerNum(s.kernel_ver) !== kernelVerNum(targetV);
       });
       const pct = users.length
-        ? `<span class="tag" style="background:${stale.length ? '#fff3d6' : '#e8f7ee'};color:${stale.length ? '#8a5b00' : '#1a7f47'}">${users.length - stale.length}/${users.length} 台已是最新</span>`
+        ? `<span class="tag ${stale.length ? 'warn' : 'ok'}">${users.length - stale.length}/${users.length} 台已是最新</span>`
         : '<span class="mut">暂无矿机上报该内核版本</span>';
       return `<div class="kern-row">
         <span class="ver">${esc(k.label || name)}</span>
@@ -2525,8 +2561,8 @@ function render() {
         ${pct}
         <span style="flex:1"></span>
         ${pendingRow}
-        ${stale.length ? `<button class="btn mini" onclick="batchKernel('${esc(name)}')">⬆ 升级 ${stale.length} 台</button>` : ''}
-        <button class="btn mini" onclick="batchCmd('update_kernel')">⬇ 更新选中矿机</button>
+        ${stale.length ? `<button class="btn mini" onclick="batchKernel('${esc(name)}')">↑ 升级 ${stale.length} 台</button>` : ''}
+        <button class="btn mini" onclick="batchCmd('update_kernel')">↓ 更新选中矿机</button>
       </div>`;
     }).join('');
   }
@@ -2546,7 +2582,7 @@ function render() {
     $('dailyList').innerHTML = D.slice(0, 15).map(d => `
       <div class="dayrow">
         <div class="dhd"><span>${d.day}</span>
-          ${d.day === today && (t.wallet_reward || {}).today > 0 ? `<span class="inc" style="background:#eef4ff;color:#2563bf" title="${esc(poolTip(d.day))}">实际 ${num(t.wallet_reward.today, 4)} ${esc(t.wallet_reward_coin || 'PRL')}</span>` : ''}
+          ${d.day === today && (t.wallet_reward || {}).today > 0 ? `<span class="inc" style="background:var(--blue-soft);color:var(--blue-ink)" title="${esc(poolTip(d.day))}">实际 ${num(t.wallet_reward.today, 4)} ${esc(t.wallet_reward_coin || 'PRL')}</span>` : ''}
           ${d.paid ? `<span class="inc" title="矿池真实打款到账">实收 ${num(d.paid, 4)} PRL · ¥${num(d.paid_cny, 2)}</span>` : ''}
           <span class="inc" style="background:transparent;color:var(--muted)" title="按当日算力 × 收益率估算（近 7 日实收口径）">≈ ¥${num(d.cny, 2)}</span>
           <span style="font-weight:400;color:var(--muted);font-size:11.5px">${d.rigs.length} 台有算力记录</span></div>
@@ -2612,10 +2648,11 @@ function renderMe() {
   const el = $('meBox');
   if (!el) return;
   if (!me) { el.innerHTML = ''; return; }
+  const icUserKey = '<svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
   el.innerHTML =
     `<span class="tag"><span class="nm-full">${esc(me.username || '')}${me.is_admin ? ' · 管理员' : ''}</span><span class="nm-short">${esc(me.username || '')}</span></span>` +
-    `<button class="btn mini" onclick="openPwdModal()" title="修改密码"><span class="ico">🔑</span><span class="lbl">修改密码</span></button>` +
-    `<button class="btn mini" onclick="logout()">退出</button>`;
+    `<button class="btn mini" type="button" onclick="openPwdModal()" title="修改密码">${icUserKey}<span class="lbl">修改密码</span></button>` +
+    `<button class="btn mini" type="button" onclick="logout()">退出</button>`;
   const ub = $('userMgmt');
   if (ub) ub.style.display = me.is_admin ? 'block' : 'none';
 }
@@ -3085,11 +3122,15 @@ function renderDownloads(dl) {
   $('dlHint').textContent = ready.length === items.length
     ? `${items.length} 个安装包 · ${(dl.total / 1048576).toFixed(1)} MB`
     : `${ready.length}/${items.length} 已同步`;
+  const icPc = '<svg class="svg-ic" style="width:22px;height:22px" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
+  const icMob = '<svg class="svg-ic" style="width:22px;height:22px" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>';
+  const icDl = '<svg class="svg-ic" style="width:13px;height:13px" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>';
+  const dlIcon = k => k === 'apk' ? icMob : icPc;
   $('dlList').innerHTML = items.map(i => i.ready ? `
     <div class="dl-card">
-      <div class="dl-ic">${i.icon}</div>
+      <div class="dl-ic">${dlIcon(i.key)}</div>
       <div class="dl-main">
-        <div class="dl-t">${esc(i.title)}${i.version ? ` <span class="tag" style="background:#eef4ff;color:#2563eb;font-weight:600;vertical-align:middle" title="群控当前分发版本">v${esc(i.version)}</span>` : (i.key === 'exe' ? ' <span class="tag" style="background:#fff3d6;color:#8a5b00;vertical-align:middle" title="未登记版本号">版本未登记</span>' : '')}</div>
+        <div class="dl-t">${esc(i.title)}${i.version ? ` <span class="tag info" style="vertical-align:middle" title="群控当前分发版本">v${esc(i.version)}</span>` : (i.key === 'exe' ? ' <span class="tag warn" style="vertical-align:middle" title="未登记版本号">版本未登记</span>' : '')}</div>
         <div class="dl-p">${esc(i.plat)}</div>
         <div class="dl-d">${esc(i.desc)}</div>
         <div class="dl-meta">
@@ -3098,13 +3139,13 @@ function renderDownloads(dl) {
           <span class="sha" title="SHA256: ${esc(i.sha256)}">${esc((i.sha256 || '').slice(0, 10))}…</span>
         </div>
         <div class="dl-act">
-          <a class="btn primary mini" href="${i.url}" download="${esc(i.name)}">⬇ 下载</a>
-          <button class="btn mini" onclick="copyDl('${i.url}', this)">复制链接</button>
+          <a class="btn primary mini" href="${i.url}" download="${esc(i.name)}">${icDl}下载</a>
+          <button class="btn mini" type="button" onclick="copyDl('${i.url}', this)">复制链接</button>
         </div>
       </div>
     </div>` : `
     <div class="dl-card off">
-      <div class="dl-ic">${i.icon}</div>
+      <div class="dl-ic">${dlIcon(i.key)}</div>
       <div class="dl-main">
         <div class="dl-t">${esc(i.title)}</div>
         <div class="dl-p">${esc(i.plat)}</div>
