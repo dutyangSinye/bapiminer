@@ -603,5 +603,35 @@ class TestClientReplacement(EngineCase):
         self.popen_hidden.assert_not_called()
 
 
+class TestGameModeDetection(EngineCase):
+    def test_delta_force_and_variants_match_without_launcher_false_positive(self):
+        # 官方启动器 / WeGame / Steam 下三角洲行动真实游戏进程
+        for exe in ("DeltaForceClient-Win64-Shipping.exe", "DeltaForceClient.exe", "deltaforce.exe"):
+            gp, label = mc.find_game_process([], ["explorer.exe", exe])
+            self.assertEqual(gp, exe.lower())
+            self.assertEqual(label, "三角洲行动")
+        # 仅开着后台驻留启动器或网页登录组件，不应误停挖矿
+        gp, label = mc.find_game_process([], ["delta_force_launcher.exe", "browser.exe", "ace-tray.exe"])
+        self.assertIsNone(gp)
+        self.assertIsNone(label)
+        # Apex DX12 与其他热门主进程
+        self.assertEqual(mc.find_game_process([], ["r5apex_dx12.exe"]), ("r5apex_dx12.exe", "Apex英雄"))
+        self.assertEqual(mc.find_game_process([], ["b1-Win64-Shipping.exe"]), ("b1-win64-shipping.exe", "黑神话：悟空"))
+
+    def test_custom_game_matches_with_or_without_exe_suffix(self):
+        gp, _ = mc.find_game_process(["MyCustomGame"], ["mycustomgame.exe"])
+        self.assertEqual(gp, "mycustomgame.exe")
+        gp2, _ = mc.find_game_process(["strata.exe"], ["STRATA.EXE"])
+        self.assertEqual(gp2, "strata.exe")
+
+    def test_preset_game_labels_are_deduplicated_in_boot_payload(self):
+        labels = list(dict.fromkeys(mc.GAME_PROCESSES.values()))
+        self.assertEqual(len(labels), len(set(labels)))
+        self.assertIn("三角洲行动", labels)
+        self.assertEqual(labels.count("三角洲行动"), 1)
+        src = (ROOT / "client" / "miner_client.py").read_text(encoding="utf-8")
+        self.assertIn("list(dict.fromkeys(GAME_PROCESSES.values()))", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

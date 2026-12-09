@@ -120,7 +120,7 @@ def save_config(cfg):
         return False
 
 # 发版时与 BaPiMiner.spec 的 version 一起改：中控端也用 data/client_release.json 里的同值
-CLIENT_VERSION = "1.13.0.20"
+CLIENT_VERSION = "1.13.0.21"
 EXE_PATH = sys.executable if getattr(sys, "frozen", False) else ""
 
 # ---------------------------------------------------------------- 升级链路信任根
@@ -561,7 +561,9 @@ GAME_PROCESSES = {
     "pubglite-win64-shipping.exe": "绝地求生低配版",
     "cs2.exe": "CS2",
     "valorant-win64-shipping.exe": "无畏契约",
+    "valorant.exe": "无畏契约",
     "r5apex.exe": "Apex英雄",
+    "r5apex_dx12.exe": "Apex英雄",
     "overwatch.exe": "守望先锋",
     "league of legends.exe": "英雄联盟",
     "crossfire.exe": "穿越火线",
@@ -569,9 +571,15 @@ GAME_PROCESSES = {
     "genshinimpact.exe": "原神国际服",
     "narakabladepoint.exe": "永劫无间",
     "escapefromtarkov.exe": "逃离塔科夫",
+    "deltaforceclient-win64-shipping.exe": "三角洲行动",
+    "deltaforceclient.exe": "三角洲行动",
     "deltaforce.exe": "三角洲行动",
     "cod.exe": "使命召唤",
     "naraka.exe": "永劫无间(旧)",
+    "b1-win64-shipping.exe": "黑神话：悟空",
+    "marvel-win64-shipping.exe": "漫威争锋",
+    "starrail.exe": "崩坏：星穹铁道",
+    "zenlesszonezero.exe": "绝区零",
 }
 
 
@@ -1032,8 +1040,14 @@ def find_game_process(extra, procs=None):
             return exe, label
     for exe in extra or []:
         exe = (exe or "").strip().lower()
-        if exe and exe in procs:
+        if not exe:
+            continue
+        if exe in procs:
             return exe, exe
+        # 允许用户在自定义输入框省略 .exe 后缀（如 DeltaForceClient-Win64-Shipping）
+        if "." not in exe and (exe + ".exe") in procs:
+            cand = exe + ".exe"
+            return cand, cand
     return None, None
 
 
@@ -1121,12 +1135,12 @@ def list_processes():
     """枚举当前所有进程的 exe 文件名（小写列表）。非 Windows 或失败返回空表。
 
     旧接口，保留给「只需要进程名、不需要 pid/路径」的调用点；
-    实际枚举走 list_processes_ex()，只在这里做一次降维。
+    实际枚举走 list_processes_ex(with_path=False)，跳过逐进程 OpenProcess。
     """
     if os.name != "nt":
         return []
     try:
-        return [p["name"] for p in list_processes_ex() if p.get("name")]
+        return [p["name"] for p in list_processes_ex(with_path=False) if p.get("name")]
     except Exception:  # noqa: BLE001
         return []
 
@@ -1166,8 +1180,8 @@ class _PE32W(ctypes.Structure):
     ]
 
 
-def list_processes_ex():
-    """枚举进程：[{pid, name, path}]。"""
+def list_processes_ex(with_path=True):
+    """枚举进程：[{pid, ppid, name, path}]。with_path=False 时跳过完整路径查询，减少句柄打开开销。"""
     if os.name != "nt":
         return []
     out = []
@@ -1193,7 +1207,7 @@ def list_processes_ex():
             if pid and name:
                 out.append({"pid": pid, "ppid": int(pe.th32ParentProcessID),
                             "name": name,
-                            "path": _proc_image_path(k32, pid)})
+                            "path": _proc_image_path(k32, pid) if with_path else ""})
             ok = k32.Process32NextW(snap, ctypes.byref(pe))
         k32.CloseHandle(snap)
     except Exception as e:  # noqa: BLE001
@@ -4456,7 +4470,7 @@ def run_gui():
             "toggles": dict(S["toggles"]),
             "running": running,
             "pill": pill,
-            "preset_games": list(GAME_PROCESSES.values()),
+            "preset_games": list(dict.fromkeys(GAME_PROCESSES.values())),
             "logs": list(log_buf),
             "kchips": kchips_payload(),
             "pool": {"brands": [{"id": b_, "name": lbl} for lbl, b_ in brand_choices],
