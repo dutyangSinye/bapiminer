@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
+import os
+import shlex
 import paramiko
 
-HOST, PORT = "bapimine.click", 10000
-USER, PW = "<REDACTED_USER>", "<REDACTED_PASS>"
+HOST = os.environ.get("SSH_HOST", "bapimine.click")
+PORT = int(os.environ.get("SSH_PORT", "10000"))
+USER = os.environ["SSH_USER"]
+PW = os.environ["SSH_PASS"]
 
 py = (
     "import sqlite3;c=sqlite3.connect('/app/data/fleet.db');"
@@ -18,10 +22,10 @@ py = (
     "print('after:',c.execute('SELECT count(*) FROM rigs').fetchone()[0])"
 )
 script = """#!/bin/sh
-export PW='<REDACTED_PASS>'
+export PW=%s
 echo "$PW" | sudo -S -p '' docker exec minrigs python -c '%s'
 echo CLEANUP2_DONE
-""" % (py.replace("'", "'\\''"),)
+""" % (shlex.quote(PW), py.replace("'", "'\\''"))
 
 cli = paramiko.SSHClient()
 cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())

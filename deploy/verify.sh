@@ -1,5 +1,6 @@
 #!/bin/sh
-export PW='<REDACTED_PASS>'
+PW="${SSH_PASS:?请先设置环境变量 SSH_PASS}"
+export PW
 echo '--- 鉴权正例 ---'
 curl -s --noproxy '*' -H 'X-Admin-Token: ${ADMIN_TOKEN:-adm_REPLACE_ME}' http://127.0.0.1:8099/api/fleet | head -c 120
 echo

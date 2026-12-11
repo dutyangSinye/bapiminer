@@ -1,6 +1,7 @@
 #!/bin/sh
 set -e
-export PW='<REDACTED_PASS>'
+PW="${SSH_PASS:?请先设置环境变量 SSH_PASS}"
+export PW
 cd /data_7HKERMAF/minrigs
 echo "$PW" | sudo -S -p '' docker build -t minrigs-server:1.0 . 2>&1 | tail -4
 echo "$PW" | sudo -S -p '' docker rm -f minrigs 2>/dev/null || true

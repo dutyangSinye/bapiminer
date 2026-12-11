@@ -5,6 +5,7 @@
 产物落在 NAS 的 <项目>/data/downloads/，容器内即 /app/data/downloads。
 """
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -12,8 +13,10 @@ import time
 
 import paramiko
 
-HOST, PORT = "bapimine.click", 10000
-USER, PW = "<REDACTED_USER>", "<REDACTED_PASS>"
+HOST = os.environ.get("SSH_HOST", "bapimine.click")
+PORT = int(os.environ.get("SSH_PORT", "10000"))
+USER = os.environ["SSH_USER"]
+PW = os.environ["SSH_PASS"]
 REMOTE_DIR = "/data_7HKERMAF/minrigs"
 PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -62,10 +65,11 @@ def main():
     cli = paramiko.SSHClient()
     cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     cli.connect(HOST, PORT, USER, PW, timeout=30, banner_timeout=30)
+    qpw = shlex.quote(PW)
     print("--- 建目录 ---")
-    run(cli, "echo '%s' | sudo -S -p '' mkdir -p %s/data/downloads && "
-             "echo '%s' | sudo -S -p '' chmod 755 %s/data/downloads"
-             % (PW, REMOTE_DIR, PW, REMOTE_DIR))
+    run(cli, "echo %s | sudo -S -p '' mkdir -p %s/data/downloads && "
+             "echo %s | sudo -S -p '' chmod 755 %s/data/downloads"
+             % (qpw, REMOTE_DIR, qpw, REMOTE_DIR))
 
     sftp = cli.open_sftp()
     try:
@@ -82,9 +86,9 @@ def main():
 
     print("--- 落到 data/downloads ---")
     names = " ".join(n for _s, n, _z in staging)
-    run(cli, "echo '%s' | sudo -S -p '' sh -c 'cp -f /tmp/%s %s/data/downloads/ && "
+    run(cli, "echo %s | sudo -S -p '' sh -c 'cp -f /tmp/%s %s/data/downloads/ && "
              "chmod 644 %s/data/downloads/* && ls -l %s/data/downloads/'"
-             % (PW, names.replace(" ", " /tmp/"), REMOTE_DIR, REMOTE_DIR, REMOTE_DIR))
+             % (qpw, names.replace(" ", " /tmp/"), REMOTE_DIR, REMOTE_DIR, REMOTE_DIR))
 
     print("--- 接口自检 ---")
     rc, out, _ = run(cli, "curl -s --noproxy '*' --max-time 20 "

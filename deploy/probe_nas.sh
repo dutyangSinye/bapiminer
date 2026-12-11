@@ -1,6 +1,7 @@
 #!/bin/bash
-export SSHPASS='<REDACTED_PASS>'
-NAS=<REDACTED_USER>@<REDACTED_HOST>
+SSHPASS="${SSH_PASS:?请先设置环境变量 SSH_PASS}"
+export SSHPASS
+NAS="${SSH_USER:-ubuntu}@${NAS_HOST:?请先设置环境变量 NAS_HOST}"
 SSHOPT="-p 10000 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15"
 
 echo "=== remote dirs ==="

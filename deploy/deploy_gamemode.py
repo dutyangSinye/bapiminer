@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
 # Deploy minrigs game-mode update to NAS docker (server.py + static/index.html only).
 import base64
+import os
+import shlex
 import sys
 import paramiko
 
-HOST, PORT = "bapimine.click", 10000
-USER, PW = "<REDACTED_USER>", "<REDACTED_PASS>"
+HOST = os.environ.get("SSH_HOST", "bapimine.click")
+PORT = int(os.environ.get("SSH_PORT", "10000"))
+USER = os.environ["SSH_USER"]
+PW = os.environ["SSH_PASS"]
 LOCAL = r"C:\Users\Admin\WorkBuddy\2026-10-19-18-33-08\minrigs\server"
 REMOTE_DIR = "/data_7HKERMAF/minrigs"
 
@@ -23,7 +27,7 @@ print("payload: server.py=%d b64-chars, index.html=%d b64-chars, svg=%d b64-char
 
 upload_script = """#!/bin/sh
 set -e
-export PW='<REDACTED_PASS>'
+export PW=%s
 B=/tmp/minrigs-gm
 rm -rf $B && mkdir -p $B/static
 cat > $B/server.py.b64 <<'EOFB64'
@@ -44,11 +48,11 @@ echo "$PW" | sudo -S -p '' cp $B/static/bapiminer.svg %s/static/bapiminer.svg
 echo '--- files on NAS ---'
 echo "$PW" | sudo -S -p '' ls -l %s/server.py %s/static/index.html %s/static/bapiminer.svg
 echo UPLOAD_OK
-""" % (srv_b64, idx_b64, svg_b64, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR)
+""" % (shlex.quote(PW), srv_b64, idx_b64, svg_b64, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR)
 
 build_script = """#!/bin/sh
 set -e
-export PW='<REDACTED_PASS>'
+export PW=%s
 cd %s
 echo "$PW" | sudo -S -p '' docker build -t minrigs-server:1.0 . 2>&1 | tail -4
 echo "$PW" | sudo -S -p '' docker rm -f minrigs 2>/dev/null || true
@@ -66,7 +70,7 @@ echo
 echo '--- ps ---'
 echo "$PW" | sudo -S -p '' docker ps --filter name=minrigs --format '{{.Names}} {{.Status}} {{.Ports}}'
 echo BUILD_RUN_OK
-""" % (REMOTE_DIR, REMOTE_DIR, REMOTE_DIR)
+""" % (shlex.quote(PW), REMOTE_DIR, REMOTE_DIR, REMOTE_DIR)
 
 
 def run_sh(cli, script, tag):
