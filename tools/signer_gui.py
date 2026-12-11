@@ -33,7 +33,11 @@ for p in (HERE, TOOLS, BUNDLE):
         sys.path.insert(0, p)
 
 CFG = os.path.join(HERE, "signer_config.json")
-KEY = os.path.join(HERE, "keys", "publisher_ed25519.key")
+_KEY_CANDIDATES = (
+    os.path.join(HERE, "keys", "publisher_ed25519.key"),
+    os.path.join(os.path.dirname(HERE), "keys", "publisher_ed25519.key"),
+)
+KEY = next((p for p in _KEY_CANDIDATES if os.path.isfile(p)), _KEY_CANDIDATES[0])
 OP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -183,7 +187,7 @@ class App:
                                    % (name, p["signed"], p["latest"])):
             return
         self.btn_sign.config(state="disabled")
-        threading.Thread(target=self._sign, daemon=True).start()
+        threading.Thread(target=self._sign, args=(name,), daemon=True).start()
 
     def _sign(self, name):
         try:

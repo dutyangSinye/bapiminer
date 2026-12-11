@@ -28,8 +28,18 @@ import ed25519          # noqa: E402
 import sign_manifest as sm   # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+SIGNER_CFG = os.path.join(TOOLS_DIR, "signer_config.json")
 DEFAULT_KEY = os.path.join(ROOT, "keys", "publisher_ed25519.key")
 LOG = os.path.join(ROOT, "data", "auto_sign.log")
+
+
+def load_signer_cfg():
+    try:
+        with open(SIGNER_CFG, encoding="utf-8") as f:
+            return json.load(f) or {}
+    except (OSError, ValueError):
+        return {}
 
 REPOS = {
     "srbminer": "doktor83/SRBMiner-Multi",
@@ -107,14 +117,21 @@ def gh_assets(repo):
 
 
 def main():
+    cfg = load_signer_cfg()
     ap = argparse.ArgumentParser(description="内核自动签发（本机运行）")
-    ap.add_argument("--server", required=True)
-    ap.add_argument("--token", required=True)
+    ap.add_argument("--server", default=cfg.get("server") or "https://bapimine.click",
+                    help="中控地址（默认读 tools/signer_config.json 或 https://bapimine.click）")
+    ap.add_argument("--token", default=os.environ.get("MINRIGS_ADMIN_TOKEN") or cfg.get("token") or "",
+                    help="管理员 token（默认读 MINRIGS_ADMIN_TOKEN 或 tools/signer_config.json）")
     ap.add_argument("--key", default=DEFAULT_KEY)
     ap.add_argument("--kernel", action="append", help="只处理这些内核，可重复")
     ap.add_argument("--allow-minor", action="store_true", help="允许跨次版本自动签")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
+
+    if not args.token:
+        log("✗ 缺少管理员 token：请在 %s 配置 {\"server\":\"https://bapimine.click\",\"token\":\"adm_...\"} 或传 --token" % SIGNER_CFG)
+        return 2
 
     if not os.path.isfile(args.key):
         log("✗ 私钥不存在：%s" % args.key)
