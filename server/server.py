@@ -210,6 +210,7 @@ INCOME_SRC = os.environ.get(
 _db_lock = threading.Lock()
 _admin_token = ""
 _allow_register = True
+_allow_wildcard_command = True
 _cors_origins = ["*"]
 _blocked_ips = set()    # 注册来源 IP 黑名单（config.json 的 blocked_register_ips）
 _cfg = {}
@@ -249,7 +250,7 @@ def _parse_cors_origins(val):
 
 
 def _load_config():
-    global _admin_token, _allow_register, _cors_origins, _blocked_ips, _cfg
+    global _admin_token, _allow_register, _allow_wildcard_command, _cors_origins, _blocked_ips, _cfg
     os.makedirs(DATA_DIR, exist_ok=True)
     cfg = {}
     if os.path.isfile(CONFIG_FILE):
@@ -270,11 +271,14 @@ def _load_config():
         print("[config] 已生成 %s  admin_token=%s" % (CONFIG_FILE, _admin_token))
         print("[config] ⚠ 此为唯一一次明文展示，请立即从 config.json 取用并妥善保管；"
               "完整 token 不会在后续启动时再打印。")
-    # D2：注册开关（默认开放，不需要邀请码）
+    # D2：注册开关（默认开放，可在 config.json 设 allow_register=false 关闭自助注册）
     _allow_register = bool(cfg.get("allow_register", True))
+    # 默认允许 rig='*' 以兼容现有契约；生产可在 config.json 设 allow_wildcard_command=false 禁用全站广播
+    _allow_wildcard_command = bool(cfg.get("allow_wildcard_command", True))
     _cors_origins = _parse_cors_origins(cfg.get("cors_origins"))
     _blocked_ips = set(str(x).strip() for x in (cfg.get("blocked_register_ips") or []) if str(x).strip())
-    print("[antiflood] 注册黑名单 IP: %s" % (sorted(_blocked_ips) or "无"))
+    print("[security] allow_register=%s allow_wildcard_command=%s 注册黑名单 IP: %s"
+          % (_allow_register, _allow_wildcard_command, sorted(_blocked_ips) or "无"))
 
 
 # ---------------------------------------------------------------- 数据库
@@ -807,7 +811,7 @@ def _insert_user(username, password, is_admin=0, must_change_pwd=0):
     return db().execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
 
 
-def register_user(username, password):
+def register_user(username, password, ua="", ip=""):
     """注册。返回 (ok, payload)。payload 含 token（注册后直接登录）。"""
     if not _allow_register:
         return False, {"ok": False, "error": "本中控已关闭注册，请联系管理员开号"}
@@ -823,7 +827,8 @@ def register_user(username, password):
         row = _insert_user(username, password, is_admin=0)
     except sqlite3.IntegrityError:
         return False, {"ok": False, "error": "用户名已存在"}
-    tok = create_session(row["id"])
+    tok = create_session(row["id"], ua, ip)
+    print("[auth] 新用户注册: %s (ip=%s)" % (row["username"], ip or "-"), flush=True)
     return True, {"ok": True, "token": tok, "user": user_public(row)}
 
 
@@ -864,14 +869,17 @@ def login_user(username, password, ua="", ip=""):
         c.commit()
     tok = create_session(row["id"], ua, ip)
     fresh = user_by_id(row["id"])
+    print("[auth] 登录成功: %s (adm=%s ip=%s)"
+          % (row["username"], bool(row["is_admin"]), ip or "-"), flush=True)
     return True, {"ok": True, "token": tok, "user": user_public(fresh)}
 
 
-def change_password(user_id, old_password, new_password):
+def change_password(user_id, old_password, new_password, keep_token=""):
     """修改密码。返回 (ok, payload)。
 
     用于「部署预置账号首次登录强制改密」与「用户自助改密」。
-    校验旧密码 → 写新哈希 → 清 must_change_pwd 标记。
+    校验旧密码 → 写新哈希 → 清 must_change_pwd 标记 →
+    作废该用户其他历史会话（若传 keep_token 则仅保留当前调用方会话）。
     """
     row = db().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
     if row is None:
@@ -885,10 +893,17 @@ def change_password(user_id, old_password, new_password):
         return False, {"ok": False, "error": "新密码不能与原密码相同"}
     h, s = hash_password(new_password)
     with _db_lock:
-        db().execute("UPDATE users SET pwd_hash=?, pwd_salt=?, "
-                     "must_change_pwd=0 WHERE id=?", (h, s, user_id))
-        db().commit()
-    print("[auth] 用户 %s 已修改密码" % row["username"], flush=True)
+        c = db()
+        c.execute("UPDATE users SET pwd_hash=?, pwd_salt=?, "
+                  "must_change_pwd=0 WHERE id=?", (h, s, user_id))
+        if keep_token:
+            c.execute("DELETE FROM sessions WHERE user_id=? AND token!=?",
+                      (user_id, keep_token))
+        else:
+            c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        c.commit()
+    print("[auth] 用户 %s 已修改密码（已清理旧会话 keep_current=%s）"
+          % (row["username"], bool(keep_token)), flush=True)
     return True, {"ok": True, "username": row["username"]}
 
 
@@ -3967,7 +3982,8 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json()
             if "__error__" in body:
                 return self._json({"ok": False, "error": body["__error__"]}, 400)
-            ok, out = register_user(body.get("username"), body.get("password"))
+            ok, out = register_user(body.get("username"), body.get("password"),
+                                    self.headers.get("User-Agent") or "", self._client_ip())
             return self._json(out, 200 if ok else 400)
 
         if p == "/api/auth/login":
@@ -3996,7 +4012,9 @@ class Handler(BaseHTTPRequestHandler):
                 if row is None:
                     return self._deny()
                 uid = int(row["user_id"])
+                keep_tok = tok
             elif username:
+                keep_tok = ""
                 # 未登录态：必须能通过旧密码证明身份。这里和登录接口共用
                 # 用户名维度限流，防止对预置/任意账号的旧密码无限爆破。
                 key_u = "u:" + username.lower()
@@ -4013,7 +4031,7 @@ class Handler(BaseHTTPRequestHandler):
                 uid = int(urow["id"])
             else:
                 return self._json({"ok": False, "error": "缺少身份信息"}, 401)
-            ok, out = change_password(uid, old_pwd, new_pwd)
+            ok, out = change_password(uid, old_pwd, new_pwd, keep_token=keep_tok)
             return self._json(out, 200 if ok else 400)
 
         if p == "/api/auth/logout":
@@ -4278,6 +4296,8 @@ class Handler(BaseHTTPRequestHandler):
             # 广播只作用于当前身份可见的矿机（D5：严格单一归属，user 只能命令自己的）
             names = visible_rig_names(auth)
             if rig == "*":
+                if not _allow_wildcard_command:
+                    return self._json({"ok": False, "error": "已禁用全站通配命令 rig='*'，请逐台指定矿机"}, 403)
                 targets = names
             else:
                 if not rig_visible(auth, rig):
@@ -4301,7 +4321,10 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute("INSERT INTO commands(rig,cmd,arg,created) VALUES(?,?,?,?)",
                               (t, cmd, json.dumps(arg), time.time()))
                 c.commit()
-            print("[cmd] 已下发 %s -> %s" % (cmd, "全部(%d台)" % len(targets) if rig == "*" else rig))
+            who = "%s(via=%s)" % (auth.get("username") or "?", auth.get("via") or "?")
+            print("[cmd] %s 已下发 %s -> %s (ip=%s)"
+                  % (who, cmd, "全部(%d台)" % len(targets) if rig == "*" else rig,
+                     self._client_ip() or "-"), flush=True)
             return self._json({"ok": True, "targets": targets, "skipped": skipped})
 
         if p == "/api/alerts/resolve":

@@ -2709,8 +2709,7 @@ function renderMe() {
 
 /* ---------- 自助修改密码（已登录） ----------
    服务端 /api/auth/change_password 支持带 X-User-Token 的自助改密分支：
-   带 token 时用会话里的 user_id 定位账号，无需再传 username。
-   改密只更新哈希，登录态不受影响（其他设备的会话也不受影响）。 */
+   带 token 时用会话里的 user_id 定位账号，并保留当前会话同时作废其他设备旧会话。 */
 function openPwdModal() {
   if (!me) { alert('尚未登录。'); return; }
   $('pwdWho').textContent = me.username || '';
@@ -2747,7 +2746,7 @@ async function submitMyPwdChange() {
     }
     msg.textContent = '';
     $('pwdModal').style.display = 'none';
-    alert('密码已修改成功。下次登录请使用新密码。');
+    alert('密码已修改成功，其他设备上的旧登录已自动下线。下次登录请使用新密码。');
   } catch (e) {
     msg.textContent = '请求失败：' + e;
   }

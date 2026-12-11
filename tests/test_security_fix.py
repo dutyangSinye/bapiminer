@@ -259,6 +259,108 @@ def test_antiflood_blacklist_and_rate_limit():
             _stop_server(proc, log_fp)
 
 
+def test_session_revocation_and_access_controls():
+    token = "adm_secfix_sess_token_2468"
+    # 1) 改密后销毁其他设备会话（保留当前 token）、关闭注册拦截、禁用 rig='*'
+    with tempfile.TemporaryDirectory(prefix="bapi_sess_") as tmp:
+        proc, log_fp, log_path, base = _start_server(
+            tmp,
+            {
+                "admin_token": token,
+                "allow_register": False,
+                "allow_wildcard_command": False,
+            },
+        )
+        try:
+            # 1a. 关闭公开注册后禁止新用户注册
+            st, _h, body = _http(
+                base, "POST", "/api/auth/register",
+                body={"username": "stranger99", "password": "Password123"},
+            )
+            assert st == 400 and "已关闭注册" in str(body), (st, body)
+
+            # 1b. 完成预设 admin 首次强制改密，随后两台设备同时登录 admin
+            st0, _h, d0 = _http(
+                base, "POST", "/api/auth/change_password",
+                body={
+                    "username": "admin",
+                    "old_password": "InitialPassword123",
+                    "new_password": "SecPass1234",
+                },
+            )
+            assert st0 == 200 and d0.get("ok"), (st0, d0)
+
+            st, _h, d1 = _http(
+                base, "POST", "/api/auth/login",
+                body={"username": "admin", "password": "SecPass1234"},
+            )
+            st2, _h, d2 = _http(
+                base, "POST", "/api/auth/login",
+                body={"username": "admin", "password": "SecPass1234"},
+            )
+            assert st == 200 and st2 == 200, (st, st2)
+            t1, t2 = d1["token"], d2["token"]
+            assert t1 != t2
+
+            # 设备 1 带 X-User-Token 自助改密 → 保留 t1、吊销 t2
+            st, _h, d_chg = _http(
+                base, "POST", "/api/auth/change_password",
+                headers={"X-User-Token": t1},
+                body={"old_password": "SecPass1234", "new_password": "RotatedPassword123"},
+            )
+            assert st == 200 and d_chg.get("ok"), (st, d_chg)
+
+            st_me1, _h, _b1 = _http(base, "GET", "/api/auth/me", headers={"X-User-Token": t1})
+            st_me2, _h, _b2 = _http(base, "GET", "/api/auth/me", headers={"X-User-Token": t2})
+            assert st_me1 == 200, ("当前设备会话应保留", st_me1)
+            assert st_me2 == 401, ("其他设备旧会话应被吊销", st_me2)
+
+            # 无 token 分支改密 → 清理所有历史会话（包括 t1）
+            st, _h, d_chg2 = _http(
+                base, "POST", "/api/auth/change_password",
+                body={
+                    "username": "admin",
+                    "old_password": "RotatedPassword123",
+                    "new_password": "ThirdPassword123",
+                },
+            )
+            assert st == 200 and d_chg2.get("ok"), (st, d_chg2)
+            st_me1_after, _h, _b = _http(base, "GET", "/api/auth/me", headers={"X-User-Token": t1})
+            assert st_me1_after == 401, ("无 token 改密后应清空全部会话", st_me1_after)
+
+            # 1c. 注册一台测试矿机，验证 allow_wildcard_command=false 拦下 rig="*"，但允许指定矿机
+            st, _h, rep = _http(
+                base, "POST", "/api/report",
+                headers={"X-Rig-Token": "tok-sec-1"},
+                body={
+                    "name": "sec-rig-1", "token": "tok-sec-1",
+                    "client_version": "1.13.0.21",
+                    "wallet": "prl1testwallet000000000000000000000000",
+                },
+            )
+            assert st == 200 and rep.get("ok"), (st, rep)
+
+            st, _h, b_wild = _http(
+                base, "POST", "/api/command",
+                headers={"X-Admin-Token": token},
+                body={"rig": "*", "cmd": "set_pool", "arg": {"pool_url": "stratum+tcp://pool.pearlhash.xyz:9000"}},
+            )
+            assert st == 403 and "通配" in str(b_wild), (st, b_wild)
+
+            st, _h, b_one = _http(
+                base, "POST", "/api/command",
+                headers={"X-Admin-Token": token},
+                body={"rig": "sec-rig-1", "cmd": "set_pool", "arg": {"pool_url": "stratum+tcp://pool.pearlhash.xyz:9000"}},
+            )
+            assert st == 200 and b_one.get("ok"), (st, b_one)
+        finally:
+            _stop_server(proc, log_fp)
+
+        log_txt = open(log_path, encoding="utf-8", errors="replace").read()
+        assert token not in log_txt, "完整 admin_token 不应出现在日志中"
+        assert "admin(via=admin) 已下发 set_pool -> sec-rig-1" in log_txt, log_txt
+
+
 if __name__ == "__main__":
     test_security_hardening()
     print("[PASS] test_security_hardening")
@@ -266,4 +368,6 @@ if __name__ == "__main__":
     print("[PASS] test_cors_allowlist")
     test_antiflood_blacklist_and_rate_limit()
     print("[PASS] test_antiflood_blacklist_and_rate_limit")
+    test_session_revocation_and_access_controls()
+    print("[PASS] test_session_revocation_and_access_controls")
     print("ALL SECURITY TESTS PASSED")
