@@ -20,10 +20,13 @@ client_config.json
 client_config.json.bak*
 client_config.json.before-*
 
-# ---- 服务端本地配置（含 admin token，勿提交）----
+# ---- 服务端本地配置（含 admin token / SSH 凭据，勿提交）----
 server/config.json
 signer_config.json
 tools/signer_config.json
+deploy/ssh_config.json
+deploy/.env
+.env
 deploy/bundle/config.json
 deploy/bundle/*.zip
 data/

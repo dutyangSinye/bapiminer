@@ -27,7 +27,20 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCAL_SERVER = os.path.join(ROOT, "server", "server.py")
 LOCAL_BUILD_INFO = os.path.join(ROOT, "server", "data", "build_info.json")
+LOCAL_SSH_CFG = os.path.join(ROOT, "deploy", "ssh_config.json")
 STAMP_SCRIPT = os.path.join(ROOT, "tools", "stamp_build.py")
+
+
+def load_local_ssh_cfg():
+    """读取被 gitignore 忽略的本地 deploy/ssh_config.json（仅作缺省兜底）。"""
+    if not os.path.isfile(LOCAL_SSH_CFG):
+        return {}
+    try:
+        with open(LOCAL_SSH_CFG, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -157,10 +170,11 @@ def cmd_apply(cli, remote_dir, public_url, allow_dirty=False):
 
 
 def main():
+    local_cfg = load_local_ssh_cfg()
     ap = argparse.ArgumentParser(description="安全发布 server/server.py 到生产机")
-    ap.add_argument("--host", default=os.environ.get("SSH_HOST", ""), help="生产机 IP/域名")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("SSH_PORT", "22")))
-    ap.add_argument("--user", default=os.environ.get("SSH_USER", "root"))
+    ap.add_argument("--host", default=os.environ.get("SSH_HOST") or local_cfg.get("host", ""), help="生产机 IP/域名")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("SSH_PORT") or local_cfg.get("port") or 22))
+    ap.add_argument("--user", default=os.environ.get("SSH_USER") or local_cfg.get("user") or "root")
     ap.add_argument("--remote-dir", default="/opt/minrigs")
     ap.add_argument("--public-url", default="https://bapimine.click")
     ap.add_argument("--diff", action="store_true", help="只读对比线上实时 server.py（默认）")
@@ -169,9 +183,9 @@ def main():
     args = ap.parse_args()
 
     if not args.host:
-        print("错误：请通过 --host 或环境变量 SSH_HOST 指定生产机地址。")
+        print("错误：请通过 --host、环境变量 SSH_HOST 或本地 deploy/ssh_config.json 指定生产机地址。")
         return 2
-    pw = os.environ.get("MINRIGS_SSH_PASS") or os.environ.get("SSH_PASS") or ""
+    pw = os.environ.get("MINRIGS_SSH_PASS") or os.environ.get("SSH_PASS") or local_cfg.get("password") or ""
     cli = connect_ssh(args.host, args.port, args.user, pw)
     try:
         if args.apply:
