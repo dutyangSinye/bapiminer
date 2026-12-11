@@ -1216,45 +1216,132 @@ def list_processes_ex(with_path=True):
     return out
 
 
-def kill_orphan_kernels():
-    """清掉孤儿挖矿内核（单实例锁在手时才允许调用）。
+def _managed_kernel_exes():
+    """受客户端托管的挖矿内核可执行文件名集合（小写）。"""
+    return {k.get("exe", "").lower() for k in KERNELS.values() if k.get("exe")}
 
-    正常路径下内核由引擎管理；但升级替换（os._exit 跳过 atexit）、客户端
-    崩溃后被看门狗拉起等场景，上一个实例的内核会变成没人管的孤儿继续占卡。
-    能走到这里 = 本机没有其他客户端实例，任何在跑的内核都是孤儿，杀掉后
-    由本次启动按配置重新拉起。
-    """
+
+def _collect_descendant_pids(root_pids, procs=None):
+    """按父子进程链找出 root_pids 的全部子孙 PID（不含 root_pids 自身）。"""
+    roots = {int(p) for p in (root_pids or ()) if p}
+    if not roots:
+        return set()
+    procs = procs if procs is not None else list_processes_ex(with_path=False)
+    children = {}
+    for p in procs:
+        try:
+            pid = int(p.get("pid") or 0)
+            ppid = int(p.get("ppid") or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid and ppid and pid != ppid:
+            children.setdefault(ppid, []).append(pid)
+    desc = set()
+    stack = list(roots)
+    while stack:
+        cur = stack.pop()
+        for ch in children.get(cur, ()):
+            if ch not in desc and ch not in roots:
+                desc.add(ch)
+                stack.append(ch)
+    return desc
+
+
+def _terminate_pids(pids, use_tree=True):
+    """在 Windows 上强杀给定 PID（优先 taskkill 整棵进程树，再 Win32 TerminateProcess 兜底）。"""
     if os.name != "nt":
         return
-    names = {k.get("exe", "").lower() for k in KERNELS.values() if k.get("exe")}
-    if not names:
+    targets = sorted({int(p) for p in (pids or ()) if p})
+    if not targets:
         return
-    k32 = ctypes.windll.kernel32
-    killed = []
-    for p in list_processes_ex():
-        if p["name"] in names:
+    if use_tree:
+        for pid in targets:
             try:
-                h = k32.OpenProcess(0x0001, False, p["pid"])   # PROCESS_TERMINATE
+                run_hidden(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        k32.TerminateProcess.restype = ctypes.c_bool
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        for pid in targets:
+            try:
+                h = k32.OpenProcess(0x0001, False, pid)   # PROCESS_TERMINATE
                 if h:
                     k32.TerminateProcess(h, 1)
                     k32.CloseHandle(h)
-                    killed.append("%s(pid=%d)" % (p["name"], p["pid"]))
             except Exception:  # noqa: BLE001
                 pass
-    if killed:
-        log_write("清理孤儿内核：%s（将由本次启动重新拉起）" % ", ".join(killed))
-        time.sleep(1.0)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def kill_orphan_kernels(exclude_pids=(), procs=None, wait=True):
+    """清掉不属于当前受控进程树的孤儿/重复挖矿内核（防多内核同时占卡）。
+
+    正常路径下唯一在跑的挖矿内核应当是 exclude_pids 及其后代子进程；
+    如果因为子进程脱离（如 BzMiner 外壳+worker）、自更新 os._exit(0)、崩溃重启或
+    人工误开了另一份内核导致本机出现多余内核，会抢占显卡显存与算力。
+    这里整棵树清场后只保留 exclude_pids 家族。
+    """
+    if os.name != "nt" and procs is None:
+        return []
+    names = _managed_kernel_exes()
+    if not names:
+        return []
+    snap = procs if procs is not None else list_processes_ex(with_path=False)
+    excl = {int(p) for p in (exclude_pids or ()) if p}
+    # 未持有单实例锁（如从源码跑 --selftest）时，若本机正跑着独立 BaPiMiner.exe，
+    # 不得误杀它名下的内核进程树。
+    if procs is None and _mutex_handle is None:
+        me = os.getpid()
+        for p in snap:
+            try:
+                pid = int(p.get("pid") or 0)
+            except (TypeError, ValueError):
+                continue
+            if pid and pid != me and (p.get("name") or "").lower() == "bapiminer.exe":
+                excl.add(pid)
+    active_tree = excl | _collect_descendant_pids(excl, procs=snap)
+    strays = []
+    for p in snap:
+        try:
+            pid = int(p.get("pid") or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid and (p.get("name") or "").lower() in names and pid not in active_tree:
+            strays.append((pid, p.get("name") or ""))
+    if not strays:
+        return []
+    target_pids = {pid for pid, _nm in strays}
+    desc = _collect_descendant_pids(target_pids, procs=snap) - active_tree
+    all_kill = target_pids | desc
+    if procs is None:
+        _terminate_pids(target_pids, use_tree=True)
+        if desc:
+            _terminate_pids(desc, use_tree=False)
+    killed = ["%s(pid=%d)" % (nm, pid) for pid, nm in strays]
+    for dpid in sorted(desc):
+        killed.append("child(pid=%d)" % dpid)
+    log_write("清理残留/孤儿挖矿内核：%s（确保单内核独占显卡）" % ", ".join(killed))
+    if wait and procs is None:
+        time.sleep(0.8)
+    return killed
 
 
 def detect_conflicts(own_pids=(), own_dirs=(), procs=None):
     """找本机其他挖矿程序与其他客户端实例。
 
-    返回 [{pid, name, label, path, kind}]，kind: miner（第三方矿工）/ dup（重复实例）。
-    自己拉起的矿工进程（PID 或所在内核目录）会被排除。
+    返回 [{pid, name, label, path, kind}]，kind: miner（第三方/孤儿矿工）/ dup（重复实例）。
+    只有「属于当前受控进程（own_pids）及其后代子进程」才算我们自己的矿工；
+    同目录下已脱离控制的孤儿内核进程也会被识别出来，不再盲目跳过。
     """
     procs = procs if procs is not None else list_processes_ex()
-    own = set(int(p) for p in own_pids if p)
-    dirs = [os.path.normcase(os.path.abspath(d)) for d in (own_dirs or []) if d]
+    own = {int(p) for p in (own_pids or ()) if p}
+    own_desc = _collect_descendant_pids(own, procs=procs)
     me = os.getpid()
     # PyInstaller onefile 双进程：引导父进程 → 主进程，同名同 exe。
     # 只排除自身 PID 会把另一半误报成「重复实例」，这里双向排除父子关系。
@@ -1266,7 +1353,7 @@ def detect_conflicts(own_pids=(), own_dirs=(), procs=None):
                 break
         except (TypeError, ValueError):
             pass
-    family = {me, my_ppid} | set(p for p in own if p)
+    family = {me, my_ppid} | own | own_desc
 
     # ★ 双保险：onefile 的引导父进程与主进程是同一个 exe 文件。
     #   父进程退出后 ppid 会变成孤儿标记（不可靠），或因权限读不到真实父 PID，
@@ -1295,8 +1382,6 @@ def detect_conflicts(own_pids=(), own_dirs=(), procs=None):
             continue
         path = p.get("path") or ""
         np = os.path.normcase(os.path.abspath(path)) if path else ""
-        if np and any(np == d or np.startswith(d + os.sep) for d in dirs):
-            continue      # 自己内核目录里的进程 = 我们自己的矿工
         label = MINER_PROCESSES.get(name)
         if label:
             out.append({"pid": pid, "name": name, "label": label,
@@ -2646,17 +2731,19 @@ class MiningEngine:
                     target=lambda: (time.sleep(3), os._exit(0)), daemon=True).start()
             return ok, note
         if cmd == "set_pool":
-            # 更换矿池：改配置 → 落盘 → 杀矿工，引擎主循环按新配置重启
+            # 更换矿池：加锁先停旧矿工（含进程树）→ 落盘配置，引擎主循环按新配置单内核重启
             url = str(arg.get("pool_url") or "").strip()
             if not valid_pool_url(url):
                 return False, "矿池地址格式应为 stratum+tcp://主机:端口"
-            if url == (self.cfg.get("pool_url") or "").strip():
-                return True, "矿池未变化（%s）" % pool_display(url)
-            old = pool_display(self.cfg.get("pool_url") or "")
-            self.cfg["pool_url"] = url
-            self._persist_cfg()
-            self._cfg_ver += 1
-            self._kill()
+            with self._proc_lock:
+                if url == (self.cfg.get("pool_url") or "").strip():
+                    return True, "矿池未变化（%s）" % pool_display(url)
+                old = pool_display(self.cfg.get("pool_url") or "")
+                if not self._kill():
+                    return False, "旧矿工进程未能结束，已取消切换矿池"
+                self.cfg["pool_url"] = url
+                self._persist_cfg()
+                self._cfg_ver += 1
             self.emit(event="log", msg="⛏ 中控切换矿池：%s → %s，矿工重启中" % (
                 old, pool_display(url)))
             self.emit(event="cfg_sync", pool_url=url)
@@ -2779,8 +2866,9 @@ class MiningEngine:
             self._persist_cfg()
             self.emit(event="cfg_sync", kernel=key, kernel_dir=self.cfg["kernel_dir"])
             self.emit(event="kernel", version=self.kernel_ver)
-            return True, "%s 就绪（v%s），运行状态按操作前设置恢复" % (
-                KERNELS[key]["label"], self.kernel_ver or "未知")
+            ver_text = ("v" + self.kernel_ver.lstrip("v")) if self.kernel_ver else "未知"
+            return True, "%s 就绪（%s），运行状态按操作前设置恢复" % (
+                KERNELS[key]["label"], ver_text)
         except Exception as e:  # noqa: BLE001
             log_write("内核维护异常: %s" % e)
             return False, "内核操作异常：%s" % str(e)[:160]
@@ -2815,36 +2903,57 @@ class MiningEngine:
                 self._finish_maintenance()
 
     def _kill(self, wait=10):
-        """结束矿工进程（幂等、可并发调用）。返回 True 表示确认已无残留。"""
+        """结束矿工进程树并清场残留内核（幂等、可并发调用）。返回 True 表示确认已无残留。"""
         with self._proc_lock:
             p = self.proc
-            if p is None:
-                return True
-            pid = getattr(p, "pid", None)
-            if p.poll() is None:
-                try:
-                    p.terminate()
-                    p.wait(timeout=min(wait, 5))
-                except Exception:  # noqa: BLE001
-                    pass
-            if p.poll() is None:
-                try:
-                    p.kill()
-                    p.wait(timeout=3)
-                except Exception:  # noqa: BLE001
-                    pass
-            if p.poll() is None and pid:
-                try:
-                    run_hidden(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=10)
-                    p.wait(timeout=1)
-                except Exception:  # noqa: BLE001
-                    pass
-            alive = p.poll() is None
-            if not alive:
+            pid = getattr(p, "pid", None) if p is not None else None
+            # 先在父进程退出前采样后代 PID（如 BzMiner 外壳拉起的 worker 子进程），
+            # 防止 parent 先死后 ppid 链断掉导致子进程残留抢卡。
+            desc_pids = (_collect_descendant_pids([pid])
+                         if (os.name == "nt" and pid and p is not None and p.poll() is None)
+                         else set())
+            if p is not None:
+                if p.poll() is None and pid and os.name == "nt":
+                    try:
+                        run_hidden(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=10)
+                        p.wait(timeout=min(wait, 3))
+                    except Exception:  # noqa: BLE001
+                        pass
+                if p.poll() is None:
+                    try:
+                        p.terminate()
+                        p.wait(timeout=min(wait, 5))
+                    except Exception:  # noqa: BLE001
+                        pass
+                if p.poll() is None:
+                    try:
+                        p.kill()
+                        p.wait(timeout=3)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if p.poll() is None and pid:
+                    try:
+                        run_hidden(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=10)
+                        p.wait(timeout=1)
+                    except Exception:  # noqa: BLE001
+                        pass
+            alive = (p.poll() is None) if p is not None else False
+            if alive:
+                # stdout 由日志泵在 EOF 后关闭，避免在此阻塞于活进程的 readline 锁。
+                log_write("内核进程 PID %s 未能结束" % pid)
+                return False
+            if p is not None:
                 self.proc = None
-            # stdout 由日志泵在 EOF 后关闭，避免在此阻塞于活进程的 readline 锁。
-            log_write("内核进程 PID %s %s" % (pid, "未能结束" if alive else "已结束"))
-            return not alive
+                log_write("内核进程 PID %s 已结束" % pid)
+            if os.name == "nt":
+                if desc_pids:
+                    live_now = {int(x.get("pid") or 0)
+                                for x in list_processes_ex(with_path=False)}
+                    stray_desc = desc_pids & live_now
+                    if stray_desc:
+                        _terminate_pids(stray_desc, use_tree=True)
+                kill_orphan_kernels(wait=False)
+            return True
 
     def shutdown(self, timeout=12):
         """真正退出程序时调用：停线程 → 杀矿工 → 再确认一次，保证内核不会留在后台。"""
@@ -2912,6 +3021,10 @@ class MiningEngine:
             if self.proc is not None and self.proc.poll() is None:
                 return None
             exe, args = self._build_command()
+            # 启动前强制保证单内核独占显卡：先清掉任何残留/孤儿同族内核进程树
+            orphans = kill_orphan_kernels()
+            if orphans:
+                self.emit(event="log", msg="🧹 启动前已清理残留挖矿内核：%s" % ", ".join(orphans))
             key = self.cfg["kernel"]
             self.kernel_ver = kernel_local_version(key, self.cfg.get("kernel_dir") or "")
             self.emit(event="log", msg="启动: %s %s" % (exe, " ".join(args)))
@@ -3044,8 +3157,20 @@ class MiningEngine:
                         k = KERNELS[launched_key]
                         api_port, api_type = k["api_port"], k["api_type"]
 
-                # 其他挖矿程序 / 重复实例检测（每 30 秒一轮）
+                # 单内核独占巡检 + 其他挖矿程序 / 重复实例检测（每 30 秒一轮）
                 self._tick = getattr(self, "_tick", 0) + 1
+                if self._tick % 3 == 1:
+                    try:
+                        with self._proc_lock:
+                            _own_live = [self.proc.pid] if (
+                                self.proc and self.proc.poll() is None) else []
+                            _cleared = kill_orphan_kernels(exclude_pids=_own_live, wait=False)
+                        if _cleared:
+                            self.emit(event="log",
+                                      msg="⚠ 检测到多余挖矿内核并已清理（确保单内核运行）：%s"
+                                      % ", ".join(_cleared))
+                    except Exception as ex:  # noqa: BLE001
+                        log_write("单内核巡检失败: %s" % ex)
                 if self.cfg.get("check_other_miners", True) and self._tick % 3 == 1:
                     try:
                         own_pids = [self.proc.pid] if (

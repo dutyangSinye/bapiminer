@@ -77,12 +77,15 @@ class EngineCase(unittest.TestCase):
                         server="", token="test-token", check_other_miners=False)
         self.engines = []
         for name in ("log_write", "run_hidden", "http_json", "http_get_bytes",
-                     "http_download", "popen_hidden", "ensure_kernel"):
+                     "http_download", "popen_hidden", "ensure_kernel",
+                     "list_processes_ex", "_terminate_pids"):
             patcher = patch.object(mc, name)
             obj = patcher.start()
             self.addCleanup(patcher.stop)
             setattr(self, name, obj)
-            if name not in ("log_write", "run_hidden"):
+            if name == "list_processes_ex":
+                obj.return_value = []
+            elif name not in ("log_write", "run_hidden", "_terminate_pids"):
                 obj.side_effect = AssertionError("unexpected external operation: " + name)
         self.addCleanup(self.clean_engines)
 
@@ -631,6 +634,149 @@ class TestGameModeDetection(EngineCase):
         self.assertEqual(labels.count("三角洲行动"), 1)
         src = (ROOT / "client" / "miner_client.py").read_text(encoding="utf-8")
         self.assertIn("list(dict.fromkeys(GAME_PROCESSES.values()))", src)
+
+
+class TestSingleKernelGuarantee(EngineCase):
+    def test_collect_descendant_pids_walks_multi_level_tree_and_ignores_cycles(self):
+        procs = [
+            {"pid": 10, "ppid": 1, "name": "bzminer.exe"},
+            {"pid": 20, "ppid": 10, "name": "bzminer.exe"},
+            {"pid": 30, "ppid": 20, "name": "conhost.exe"},
+            {"pid": 40, "ppid": 40, "name": "self.exe"},
+            {"pid": 50, "ppid": 60, "name": "cyc1.exe"},
+            {"pid": 60, "ppid": 50, "name": "cyc2.exe"},
+            {"pid": 99, "ppid": 1, "name": "wildrig.exe"},
+        ]
+        self.assertEqual(mc._collect_descendant_pids([10], procs=procs), {20, 30})
+        self.assertEqual(mc._collect_descendant_pids([50], procs=procs), {60})
+
+    def test_kill_orphan_kernels_preserves_active_tree_and_cleans_strays(self):
+        fake_procs = [
+            {"pid": 100, "ppid": 1, "name": "bapiminer.exe"},
+            {"pid": 101, "ppid": 100, "name": "bzminer.exe"},    # 当前受控父进程
+            {"pid": 102, "ppid": 101, "name": "bzminer.exe"},    # 当前受控 worker 子进程
+            {"pid": 201, "ppid": 999, "name": "bzminer.exe"},    # 上次残留孤儿（外壳死后的子进程）
+            {"pid": 202, "ppid": 201, "name": "bzminer.exe"},    # 孤儿后代
+            {"pid": 301, "ppid": 1, "name": "srbminer-multi.exe"},
+            {"pid": 401, "ppid": 1, "name": "chrome.exe"},
+        ]
+        self.list_processes_ex.return_value = fake_procs
+        with patch.object(mc, "_mutex_handle", 12345), patch.object(mc.os, "name", "nt"):
+            killed = mc.kill_orphan_kernels(exclude_pids=[101], wait=False)
+        self.assertIn("bzminer.exe(pid=201)", killed)
+        self.assertIn("srbminer-multi.exe(pid=301)", killed)
+        self.assertFalse(any("101" in x or "102" in x or "401" in x for x in killed))
+        # _terminate_pids 必须收到 201/301 和后代 202，不得含 101/102
+        called_sets = [set(call.args[0]) for call in self._terminate_pids.call_args_list]
+        flattened = set().union(*called_sets)
+        self.assertEqual(flattened, {201, 202, 301})
+
+    def test_engine_kill_snapshots_children_before_parent_exits_and_cleans_survivors(self):
+        engine = self.engine(active=True)
+        proc = FakeProcess()
+        proc.pid = 700
+        engine.proc = proc
+        before_tree = [
+            {"pid": 700, "ppid": 1, "name": "bzminer.exe"},
+            {"pid": 701, "ppid": 700, "name": "bzminer.exe"},  # BzMiner worker 子进程
+            {"pid": 888, "ppid": 1, "name": "wildrig.exe"},    # 残留其它内核
+        ]
+        # 第1次枚举在杀父前找后代 701；第2次发现 701 仍活着；第3次扫全机只剩 888
+        after_tree = [
+            {"pid": 701, "ppid": 700, "name": "bzminer.exe"},
+            {"pid": 888, "ppid": 1, "name": "wildrig.exe"},
+        ]
+        only_orphan = [{"pid": 888, "ppid": 1, "name": "wildrig.exe"}]
+        self.list_processes_ex.side_effect = [before_tree, after_tree, only_orphan]
+        try:
+            with patch.object(mc, "_mutex_handle", 12345), patch.object(mc.os, "name", "nt"):
+                self.assertTrue(engine._kill())
+        finally:
+            self.list_processes_ex.side_effect = None
+            self.list_processes_ex.return_value = []
+        self.assertIsNone(engine.proc)
+        # 优先跑了 taskkill /PID 700 /T /F
+        first_cmd = self.run_hidden.call_args_list[0].args[0]
+        self.assertEqual(first_cmd, ["taskkill", "/PID", "700", "/T", "/F"])
+        killed_all = set().union(*(set(c.args[0]) for c in self._terminate_pids.call_args_list))
+        self.assertEqual(killed_all, {701, 888})
+
+    def test_run_periodic_guard_keeps_live_worker_tree_and_reaps_stray_kernel(self):
+        engine = self.engine(active=True)
+        proc = FakeProcess()
+        proc.pid = 700
+        engine.proc = proc
+        engine._tick = 0
+        self.list_processes_ex.return_value = [
+            {"pid": 700, "ppid": 1, "name": "bzminer.exe"},
+            {"pid": 701, "ppid": 700, "name": "bzminer.exe"},
+            {"pid": 902, "ppid": 1, "name": "wildrig.exe"},
+        ]
+
+        during_run = []
+
+        def stop_after_one_tick(*args):
+            during_run.extend(set(c.args[0]) for c in self._terminate_pids.call_args_list)
+            engine.stop_flag.set()
+            return {}
+
+        with patch.object(mc, "_mutex_handle", 12345), \
+                patch.object(mc.os, "name", "nt"), \
+                patch.object(mc, "build_cmd", return_value=(self.tmp.name + "/bzminer.exe", [])), \
+                patch.object(mc, "query_gpus", return_value=[]), \
+                patch.object(mc, "poll_miner_api", side_effect=stop_after_one_tick), \
+                patch.object(mc, "estimate_income", return_value=None):
+            engine._run()
+        # 运行中巡检：只清掉多余的 902，绝不误杀存活中的 700 及其子进程 701
+        self.assertEqual(set().union(*during_run), {902})
+        # 退出收尾 _kill：把 700 及其后代 701 一并清干净
+        killed_all = set().union(*(set(c.args[0]) for c in self._terminate_pids.call_args_list))
+        self.assertEqual(killed_all, {700, 701, 902})
+
+    def test_launch_miner_clears_orphan_kernels_before_spawning_new_process(self):
+        engine = self.engine(active=True)
+        self.popen_hidden.side_effect = None
+        self.popen_hidden.return_value = FakeProcess()
+        call_order = []
+        self.list_processes_ex.return_value = [
+            {"pid": 555, "ppid": 1, "name": "bzminer.exe"},
+        ]
+        self._terminate_pids.side_effect = lambda pids, **kw: call_order.append(("kill", set(pids)))
+        self.popen_hidden.side_effect = lambda *a, **kw: (call_order.append(("spawn",)), FakeProcess())[1]
+        with patch.object(mc, "build_cmd", return_value=(self.tmp.name + "/miner.exe", [])), \
+                patch.object(mc, "_mutex_handle", 12345), \
+                patch.object(mc.os, "name", "nt"), \
+                patch.object(mc.time, "sleep"):
+            launched = engine._launch_miner()
+        self.assertEqual(launched, "SRBMiner-MULTI")
+        self.assertEqual(call_order, [("kill", {555}), ("spawn",)])
+
+    def test_detect_conflicts_catches_orphan_in_kernel_dir_but_keeps_active_child(self):
+        kdir = str(Path(self.tmp.name) / "kernels")
+        fake = [
+            {"pid": 1, "ppid": 0, "name": "explorer.exe", "path": r"C:\Windows\explorer.exe"},
+            {"pid": mc.os.getpid(), "ppid": 1, "name": "python.exe", "path": "python.exe"},
+            {"pid": 500, "ppid": 1, "name": "bzminer.exe", "path": kdir + r"\BzMiner\bzminer.exe"},
+            {"pid": 501, "ppid": 500, "name": "bzminer.exe", "path": kdir + r"\BzMiner\bzminer.exe"},
+            {"pid": 600, "ppid": 999, "name": "bzminer.exe", "path": kdir + r"\BzMiner\bzminer.exe"},
+        ]
+        got = mc.detect_conflicts(own_pids=[500], own_dirs=[kdir], procs=fake)
+        self.assertEqual([c["pid"] for c in got], [600])
+
+    def test_set_pool_aborts_if_kill_fails_and_install_formats_single_v(self):
+        engine = self.engine(active=True)
+        old_pool = engine.cfg["pool_url"]
+        engine.proc = FakeProcess(stubborn=True)
+        ok, _ = engine._handle_cmd("set_pool", {"pool_url": "stratum+tcp://pool.pearlhash.xyz:9000"})
+        self.assertFalse(ok)
+        self.assertEqual(engine.cfg["pool_url"], old_pool)
+
+        engine.proc = None
+        self.allow_install()
+        ok2, msg2 = engine.install_kernel("BzMiner")
+        self.assertTrue(ok2)
+        self.assertIn("（v9.9）", msg2)
+        self.assertNotIn("vv", msg2)
 
 
 if __name__ == "__main__":
