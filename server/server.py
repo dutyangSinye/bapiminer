@@ -53,6 +53,7 @@ import secrets
 import sqlite3
 import sys
 import glob
+import gzip
 import threading
 import time
 import traceback
@@ -1496,14 +1497,16 @@ def rate_meta_for(model):
 # ---------------------------------------------------------------- 矿池钱包
 # 未支付余额：矿池 API（实时）
 #   Kryptex：GET /{coin}/api/v1/miner/balance/{wallet}（prl.kryptex.network 子域即币种代码）
-# 真实收入（今日实际收入/实收/近7日/近30日/按天明细）：链上交易，Pearl 浏览器 API
-#   GET https://api.prlscan.com/v1/addresses/{wallet}/txs?limit=100[&cursor=...]
-#   -> [{time:"2026-10-23T11:02:01Z", received_grains, sent_grains, type_label}]
-#   1 PRL = 1e8 grains；收到即计入（type_label 为 *payout 的池打款 + 其它转入）。
+# 真实收入（今日实际收入/实收/近7日/近30日/按天明细）：链上交易，Pearl Blockbook v2 API
+#   （原 api.prlscan.com/v1 已于 2026-12 下线并返回 HTTP 410 Gone，/v2 改为付费 API key）
+#   GET https://blockbook.pearlresearch.ai/api/v2/address/{wallet}?details=txids&pageSize=200&page=1
+#   GET https://blockbook.pearlresearch.ai/api/v2/address/{wallet}?details=txslight&pageSize=10|100&page=N
+#   -> vin/vout 含 isOwn/addresses/value（1 PRL = 1e8 grains）；净流入 (vout_me - vin_me) 计入收入，
+#      净流出（含找零回流）不计入收入；来源矿池由 resolve_pool_hints 对照 Kryptex / PearlHash 识别。
 # 为什么不用 pool.kryptex.com 的 payouts / reward-chart：该池 2026-10-20 迁移后
 # 这两个接口停止更新（payouts 最后一笔停在 10-20 10:19 UTC，reward-chart 10-21 起
-# 恒为 0），而矿机一直全速在挖、链上每 ~4 小时准时打款。以链口为准，与钱包页面
-# （prlscan.com）看到的数字一致；balance 接口仍然实时，继续用于「矿池未支付」。
+# 恒为 0），而矿机一直全速在挖、链上每 ~4 小时准时打款。以链口为准；balance 接口仍然实时，
+# 继续用于「矿池未支付」。
 
 _wallet_tx_cache = {}     # wallet -> (ts, [交易])
 _pool_hint_cache = {}     # (kind, wallet) -> (ts, meta, data)
@@ -1656,30 +1659,204 @@ def _rig_pool_url(row):
     return ""
 
 
-_EXPLORER_API = {"prl": "https://api.prlscan.com"}  # 币种 -> 链上浏览器 API 基址
+_EXPLORER_API = {"prl": "https://blockbook.pearlresearch.ai/api/v2"}  # 币种 -> 链上浏览器 API 基址
+_bb_cache_lock = threading.Lock()
+_bb_tx_cache = {}  # (coin, wallet) -> {"txs": {txid: norm_tx}, "covered_since": float}
+_BB_CACHE_MAX_TXS = 600
+_BB_WINDOW_SECS = 35 * 86400
+
+
+def _http_get_json_gzip(url, timeout=25):
+    """GET JSON 并支持 gzip 压缩（Blockbook 批量打款 tx 体积较大，gzip 可省约 2/3 流量）。"""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "bapiminer/1.0",
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+        hdrs = getattr(r, "headers", None)
+        enc = (hdrs.get("Content-Encoding") or "") if hdrs else ""
+    if "gzip" in enc.lower() or raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return json.loads(raw.decode("utf-8"))
+
+
+def _normalize_blockbook_tx(t, wallet):
+    """将 Blockbook v2 交易转换为统一结构（net UTXO 剔除转出找零）。"""
+    if not isinstance(t, dict):
+        return None
+    w = (wallet or "").strip()
+    vin = t.get("vin") if isinstance(t.get("vin"), list) else []
+    vout = t.get("vout") if isinstance(t.get("vout"), list) else []
+
+    def _side_sum(arr):
+        tot = 0
+        for v in arr:
+            if not isinstance(v, dict):
+                continue
+            if v.get("isOwn") is True or (w and w in (v.get("addresses") or ())):
+                try:
+                    tot += int(v.get("value") or 0)
+                except (TypeError, ValueError):
+                    pass
+        return tot
+
+    vin_me = _side_sum(vin)
+    vout_me = _side_sum(vout)
+    if vout_me >= vin_me:
+        recv_g, sent_g = vout_me - vin_me, 0
+    else:
+        recv_g, sent_g = 0, vin_me - vout_me
+    try:
+        confs = int(t.get("confirmations") or 0)
+    except (TypeError, ValueError):
+        confs = 0
+    try:
+        ts = int(t.get("blockTime") or 0)
+    except (TypeError, ValueError):
+        ts = 0
+    time_str = (datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if ts > 0 else "")
+    is_cb = bool(vin and isinstance(vin[0], dict)
+                 and (vin[0].get("coinbase") or vin[0].get("isAddress") is False))
+    return {
+        "txid": (t.get("txid") or "").strip(),
+        "time": time_str,
+        "received_grains": recv_g,
+        "sent_grains": sent_g,
+        "type_label": "",
+        "block_height": t.get("blockHeight"),
+        "status": "confirmed" if confs > 0 else "pending",
+        "is_coinbase": is_cb,
+    }
+
+
+def _sorted_norm_txs(tx_map):
+    return sorted(tx_map.values(), key=lambda x: (-_tx_utc_ts(x), x.get("txid") or ""))
 
 
 def wallet_chain_txs(coin, wallet, pages=3):
     """钱包链上交易（时间倒序，最多 pages*100 条，覆盖 30 天足够）。
 
-    浏览器 API 单页上限 100 条，带 next_cursor 翻页。
+    数据源为 Blockbook v2：先用轻量 details=txids（约 7KB）比对缓存，
+    无新交易直接复用缓存；少量新交易仅拉 details=txslight&pageSize=10；
+    冷启动或缺失较多时按 pageSize=100 翻页并提前在 35 天窗口处停止。
     """
-    base = _EXPLORER_API.get((coin or "").lower(), "https://api.prlscan.com")
-    items, cursor = [], ""
-    for _ in range(max(1, pages)):
-        url = "%s/v1/addresses/%s/txs?limit=100" % (base, quote(wallet.strip()))
-        if cursor:
-            url += "&cursor=" + quote(cursor)
-        req = urllib.request.Request(url, headers={"User-Agent": "bapiminer/1.0",
-                                                   "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=25) as r:
-            d = json.loads(r.read().decode("utf-8"))
-        batch = (d.get("items") or []) if isinstance(d, dict) else []
-        items.extend(batch)
-        cursor = (d.get("next_cursor") or "") if isinstance(d, dict) else ""
-        if not cursor or not batch:
+    coin_l = (coin or "prl").lower()
+    w = (wallet or "").strip()
+    if not w:
+        return []
+    base = _EXPLORER_API.get(coin_l, "https://blockbook.pearlresearch.ai/api/v2")
+    max_pages = max(1, int(pages or 1))
+    max_want = max_pages * 100
+    target_since = time.time() - _BB_WINDOW_SECS
+    key = (coin_l, w)
+
+    d_ids = _http_get_json_gzip(
+        "%s/address/%s?details=txids&pageSize=200&page=1" % (base, quote(w)),
+        timeout=20,
+    )
+    if not isinstance(d_ids, dict):
+        return []
+    txids = [str(x).strip() for x in (d_ids.get("txids") or []) if x]
+    if not txids:
+        return []
+    total_txs = int(d_ids.get("txs") or len(txids)) if str(d_ids.get("txs") or "").isdigit() else len(txids)
+    # 若该地址全部交易数 <= 200 且 txids 已列全，则覆盖起点可视为 0（历史完整）
+    all_listed = total_txs <= len(txids) or len(txids) < 200
+
+    with _bb_cache_lock:
+        entry = _bb_tx_cache.get(key)
+        cached = dict(entry["txs"]) if entry else {}
+        covered_since = float(entry["covered_since"]) if entry else float("inf")
+
+    need_ids = [tid for tid in txids[:max_want]
+                if tid not in cached or cached[tid].get("status") != "confirmed"]
+    hist_ok = (covered_since <= target_since) or (all_listed and not need_ids)
+    if not need_ids and hist_ok:
+        return _sorted_norm_txs(cached)[:max_want]
+
+    fresh = {}
+    reached_end = False
+    oldest_seen = float("inf")
+    # 少量新增且历史窗口已覆盖：先只拉最新 10 条（~500KB gzip），避免反复拉整页 100 条
+    if entry and hist_ok and 0 < len(need_ids) <= 10:
+        d_sm = _http_get_json_gzip(
+            "%s/address/%s?details=txslight&pageSize=10&page=1" % (base, quote(w)),
+            timeout=30,
+        )
+        batch = (d_sm.get("transactions") or []) if isinstance(d_sm, dict) else []
+        for raw_t in batch:
+            nt = _normalize_blockbook_tx(raw_t, w)
+            if nt and nt["txid"]:
+                fresh[nt["txid"]] = nt
+                if nt["status"] == "confirmed":
+                    cached[nt["txid"]] = nt
+        need_ids = [tid for tid in txids[:max_want]
+                    if tid not in cached or cached[tid].get("status") != "confirmed"]
+        if not need_ids:
+            with _bb_cache_lock:
+                _trim_save_bb_cache(key, cached, covered_since)
+            merged = dict(cached)
+            merged.update(fresh)
+            return _sorted_norm_txs(merged)[:max_want]
+
+    for page in range(1, max_pages + 1):
+        d_pg = _http_get_json_gzip(
+            "%s/address/%s?details=txslight&pageSize=100&page=%d" % (base, quote(w), page),
+            timeout=45,
+        )
+        batch = (d_pg.get("transactions") or []) if isinstance(d_pg, dict) else []
+        if not batch:
+            reached_end = True
             break
-    return items
+        try:
+            total_pages = int(d_pg.get("totalPages") or page)
+        except (TypeError, ValueError):
+            total_pages = page
+        page_oldest = float("inf")
+        all_known_confirmed = True
+        for raw_t in batch:
+            nt = _normalize_blockbook_tx(raw_t, w)
+            if not nt or not nt["txid"]:
+                continue
+            tid = nt["txid"]
+            if nt["status"] == "confirmed":
+                ts = _tx_utc_ts(nt)
+                if ts > 0:
+                    page_oldest = min(page_oldest, ts)
+                    oldest_seen = min(oldest_seen, ts)
+                if tid not in cached or cached[tid].get("status") != "confirmed":
+                    all_known_confirmed = False
+                cached[tid] = nt
+            else:
+                all_known_confirmed = False
+            fresh[tid] = nt
+        if page >= total_pages:
+            reached_end = True
+            break
+        if all_known_confirmed and hist_ok:
+            break
+        if page_oldest < target_since and max_pages >= 3:
+            break
+
+    new_cov = 0.0 if reached_end else min(covered_since, oldest_seen)
+    with _bb_cache_lock:
+        _trim_save_bb_cache(key, cached, new_cov)
+    merged = dict(cached)
+    merged.update(fresh)
+    return _sorted_norm_txs(merged)[:max_want]
+
+
+def _trim_save_bb_cache(key, cached, covered_since):
+    if len(cached) > _BB_CACHE_MAX_TXS:
+        kept = _sorted_norm_txs(cached)[:_BB_CACHE_MAX_TXS]
+        cached = {x["txid"]: x for x in kept if x.get("txid")}
+        ts_list = [_tx_utc_ts(x) for x in kept if _tx_utc_ts(x) > 0]
+        if ts_list:
+            covered_since = max(covered_since, min(ts_list))
+    _bb_tx_cache[key] = {"txs": cached, "covered_since": covered_since}
 
 
 _TX_POOL_NAMES = (("pearlhash", "PearlHash"), ("kryptex", "Kryptex"),
@@ -1785,8 +1962,8 @@ def resolve_pool_hints(coin, wallet, txs):
 
 
 def tx_pool(t, pool_hints=None):
-    """链上打款交易的来源池：优先读 prlscan 的 type_label（如「PearlHash payout」）；
-    遇到漏标（「Batch payout」或空标签）时用 pool_hints 对照 Kryptex txid 与 PearlHash 付款流水，
+    """链上打款交易的来源池：若存在 type_label（如「PearlHash payout」）优先读取；
+    否则用 pool_hints 对照 Kryptex txid 与 PearlHash 付款流水，
     仍无法识别归「其它」（人工转账等）。"""
     lab = (t.get("type_label") or "").lower() if isinstance(t, dict) else ""
     for pid, name in _TX_POOL_NAMES:
@@ -3664,7 +3841,7 @@ class Handler(BaseHTTPRequestHandler):
                                                      for r in rows]})
 
         if p == "/api/wallet_txs":
-            # 钱包链上交易明细（prlscan）。只允许看自己名下矿机的钱包。
+            # 钱包链上交易明细（Blockbook v2）。只允许看自己名下矿机的钱包。
             auth = self._auth()
             if not auth:
                 return self._deny()

@@ -120,13 +120,14 @@ st_fmt = srv.chain_income_stats([
 ])
 check("字符串 grains 与微秒 time 可解析", abs(st_fmt["today"] - 6.0) < 1e-9, str(st_fmt["today"]))
 
-# 6. wallet_chain_txs：URL 拼接 + cursor 翻页 + 上限 + 非 dict 兜底
-captured = {"urls": [], "pages": [], "page": 0}
+# 6. wallet_chain_txs：Blockbook v2（txids 轻量比对 + txslight 增量/翻页 + UTXO 净流入 + 非 dict 兜底）
+captured = {"urls": [], "map": {}}
 
 
 class _FakeResp:
     def __init__(self, data):
         self._d = data
+        self.headers = {}
 
     def read(self):
         return json.dumps(self._d).encode("utf-8")
@@ -140,49 +141,105 @@ class _FakeResp:
 
 def _fake_urlopen(req, timeout=None):
     captured["urls"].append(req.full_url)
-    if captured["page"] < len(captured["pages"]):
-        d = captured["pages"][captured["page"]]
-        captured["page"] += 1
-        return _FakeResp(d)
-    return _FakeResp({"items": [], "next_cursor": ""})
+    for pat, data in captured["map"].items():
+        if pat in req.full_url:
+            return _FakeResp(data)
+    return _FakeResp({"transactions": [], "txids": [], "totalPages": 1})
+
+
+def _bb_tx(txid, ts, vout_me=0, vin_me=0, conf=10, is_cb=False):
+    vin = ([{"coinbase": "00", "isAddress": False, "value": "0"}] if is_cb
+           else ([{"txid": "p", "n": 0, "addresses": ["prl1walletaddr"], "isOwn": True, "value": str(vin_me)}]
+                 if vin_me > 0 else [{"txid": "p", "n": 0, "addresses": ["prl1pool"], "value": str(vout_me)}]))
+    vout = [{"n": 0, "addresses": ["prl1walletaddr"], "isOwn": True, "value": str(vout_me)}] if vout_me > 0 else []
+    return {"txid": txid, "blockTime": int(ts), "blockHeight": 100, "confirmations": conf, "vin": vin, "vout": vout}
 
 
 _orig_urlopen = srv.urllib.request.urlopen
 srv.urllib.request.urlopen = _fake_urlopen
 try:
-    captured["urls"], captured["page"] = [], 0
-    captured["pages"] = [
-        {"items": [{"time": "x"}], "next_cursor": "CURSOR1"},
-        {"items": [{"time": "y"}], "next_cursor": ""},
-    ]
+    srv._bb_tx_cache.clear()
+    captured["urls"] = []
+    captured["map"] = {
+        "details=txids": {"txids": ["tx1", "tx2"], "txs": 2, "totalPages": 1},
+        "details=txslight&pageSize=100&page=1": {
+            "totalPages": 1,
+            "transactions": [
+                _bb_tx("tx1", now - 3600, vout_me=250000000),                      # 净入 2.5 PRL
+                _bb_tx("tx2", now - 7200, vout_me=100000000, vin_me=900000000),    # 转出含找零：净出 8.0 PRL
+            ],
+        },
+    }
     out = srv.wallet_chain_txs("prl", "prl1walletaddr")
-    check("浏览器 URL 正确",
-          captured["urls"][0] == "https://api.prlscan.com/v1/addresses/prl1walletaddr/txs?limit=100",
+    check("Blockbook v2 先查 txids",
+          captured["urls"][0] == "https://blockbook.pearlresearch.ai/api/v2/address/prl1walletaddr?details=txids&pageSize=200&page=1",
           captured["urls"][0])
-    check("next_cursor 翻页", captured["urls"][1].endswith("&cursor=CURSOR1"),
+    check("冷启动拉取 txslight pageSize=100",
+          "details=txslight&pageSize=100&page=1" in captured["urls"][1],
           captured["urls"][1])
-    check("翻页合并条数", len(out) == 2, str(len(out)))
-    check("无 next_cursor 时停止", len(captured["urls"]) == 2, str(len(captured["urls"])))
+    check("返回 2 笔且按时间倒序", len(out) == 2 and out[0]["txid"] == "tx1", str([x["txid"] for x in out]))
+    check("净流入正确解析", out[0]["received_grains"] == 250000000 and out[0]["sent_grains"] == 0, str(out[0]))
+    check("转出找零不计入收入", out[1]["received_grains"] == 0 and out[1]["sent_grains"] == 800000000, str(out[1]))
 
-    captured["urls"], captured["page"] = [], 0
-    captured["pages"] = [{"items": [{"i": 0}], "next_cursor": "C%d" % i} for i in range(10)]
-    out2 = srv.wallet_chain_txs("prl", "w", pages=2)
-    check("pages 上限生效（不无限翻页）", len(captured["urls"]) == 2, str(len(captured["urls"])))
-    check("pages=2 取满 2 页", len(out2) == 2, str(len(out2)))
+    # 再次拉取无新交易 -> 仅查 txids，命中缓存不拉 txslight
+    captured["urls"] = []
+    out_hit = srv.wallet_chain_txs("prl", "prl1walletaddr")
+    check("无新交易时仅请求 txids（命中缓存）",
+          len(captured["urls"]) == 1 and "details=txids" in captured["urls"][0], str(captured["urls"]))
+    check("缓存结果一致", len(out_hit) == 2 and out_hit[0]["txid"] == "tx1")
 
-    captured["urls"], captured["page"] = [], 0
-    captured["pages"] = [{"items": []}]
+    # 新增 1 笔交易 -> 仅拉轻量 pageSize=10
+    captured["urls"] = []
+    captured["map"]["details=txids"] = {"txids": ["tx3", "tx1", "tx2"], "txs": 3, "totalPages": 1}
+    captured["map"]["details=txslight&pageSize=10&page=1"] = {
+        "totalPages": 1,
+        "transactions": [_bb_tx("tx3", now - 600, vout_me=50000000)],
+    }
+    out_inc = srv.wallet_chain_txs("prl", "prl1walletaddr")
+    check("少量新交易走 pageSize=10 增量拉取",
+          len(captured["urls"]) == 2 and "details=txslight&pageSize=10&page=1" in captured["urls"][1],
+          str(captured["urls"]))
+    check("增量合并共 3 笔且最新在前", len(out_inc) == 3 and out_inc[0]["txid"] == "tx3",
+          str([x["txid"] for x in out_inc]))
+
+    # 钱包地址 strip
+    srv._bb_tx_cache.clear()
+    captured["urls"] = []
+    captured["map"] = {"details=txids": {"txids": [], "txs": 0}}
     srv.wallet_chain_txs("prl", "  prl1walletaddr  ")
-    check("钱包地址 strip", captured["urls"][0].endswith("/prl1walletaddr/txs?limit=100"),
+    check("钱包地址 strip", "/address/prl1walletaddr?details=txids" in captured["urls"][0],
           captured["urls"][0])
 
-    captured["urls"], captured["page"] = [], 0
-    captured["pages"] = [[]]  # 顶层非 dict（异常响应）
+    # pages 上限生效（不无限翻页）
+    srv._bb_tx_cache.clear()
+    captured["urls"] = []
+    captured["map"] = {
+        "details=txids": {"txids": ["p%d" % i for i in range(250)], "txs": 300, "totalPages": 2},
+        "details=txslight&pageSize=100&page=1": {
+            "totalPages": 5,
+            "transactions": [_bb_tx("p1", now - 3600, vout_me=100000000)],
+        },
+        "details=txslight&pageSize=100&page=2": {
+            "totalPages": 5,
+            "transactions": [_bb_tx("p2", now - 7200, vout_me=100000000)],
+        },
+    }
+    out_cap = srv.wallet_chain_txs("prl", "w", pages=2)
+    check("pages 上限生效（txids + 2 页 txslight）", len(captured["urls"]) == 3 and len(out_cap) == 2,
+          str((len(captured["urls"]), len(out_cap))))
+
+    # 非 dict 响应兜底不炸
+    srv._bb_tx_cache.clear()
+    captured["urls"] = []
+    captured["map"] = {"details=txids": []}
     try:
-        srv.wallet_chain_txs("prl", "w")
-        check("非 dict 响应兜底不炸", True)
+        res_bad = srv.wallet_chain_txs("prl", "w")
+        check("非 dict 响应兜底不炸", res_bad == [])
     except Exception as e:  # noqa: BLE001
         check("非 dict 响应兜底不炸", False, repr(e))
+
+    # 兼容测试后续用例：清理缓存
+    srv._bb_tx_cache.clear()
 finally:
     srv.urllib.request.urlopen = _orig_urlopen
 
