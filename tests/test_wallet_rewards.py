@@ -298,9 +298,32 @@ _html_src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__
 check("群控首页包含近30天获币与算力融合趋势图",
       'id="coin30Box"' in _html_src and "function renderCoin30Chart(" in _html_src
       and "coin30HrDot" in _html_src and "function toggleTheme(" in _html_src)
+check("群控首页融合趋势图包含本日应得币数折线",
+      "coin30EstDot" in _html_src and "本日应得" in _html_src and "est_coin" in _html_src)
 check("按钱包分组支持同钱包多矿池待付汇总展示",
       "function walletGroupUnpaidTag(" in _html_src
       and "walletGroupUnpaidTag(rs, coin)" in _html_src)
+# 验证 fleet_payload 的 est_coin 与 est_coin_per_th 计算（ths × 收益率 / 币价）
+_orig_coin_usd = srv.coin_usd
+_orig_rate_best = srv.rate_best
+_orig_dh_map = srv.daily_hashrate_map
+try:
+    srv.coin_usd = lambda symbol="PRL": 2.0
+    srv.rate_best = lambda: (0.02, "vminers")
+    srv.daily_hashrate_map = lambda _c, _s, _v=None: {today_str: 1000.0, _yest_str: 500.0}
+    _fp_est = srv.fleet_payload()
+    _tt_est = _fp_est["total"]
+    _est_days = {x["day"]: x for x in (_tt_est.get("wallet_reward_days") or [])}
+    check("est_coin_per_th = rate_best / coin_usd",
+          abs(_tt_est.get("est_coin_per_th", 0) - 0.01) < 1e-9, str(_tt_est.get("est_coin_per_th")))
+    check("今日应得币数 = 1000 × 0.01 = 10.0",
+          abs(_est_days[today_str].get("est_coin", 0) - 10.0) < 1e-6, str(_est_days.get(today_str)))
+    check("昨日应得币数 = 500 × 0.01 = 5.0",
+          abs(_est_days[_yest_str].get("est_coin", 0) - 5.0) < 1e-6, str(_est_days.get(_yest_str)))
+finally:
+    srv.coin_usd = _orig_coin_usd
+    srv.rate_best = _orig_rate_best
+    srv.daily_hashrate_map = _orig_dh_map
 srv._wallet_map = {}
 
 # 8b. daily_hashrate 归档 + samples 实时合并 + 多用户隔离
