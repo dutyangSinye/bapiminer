@@ -352,9 +352,7 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .coin30-legend .sw.hr{width:14px;height:2px;background:#f59e0b;border-radius:2px;position:relative}
 .coin30-legend .sw.hr::after{content:"";position:absolute;left:50%;top:50%;width:5px;height:5px;border-radius:50%;
   background:var(--card);border:1.5px solid #f59e0b;transform:translate(-50%,-50%)}
-.coin30-legend .sw.est{width:14px;height:0;border-top:2px dashed var(--purple);border-radius:0;position:relative}
-.coin30-legend .sw.est::after{content:"";position:absolute;left:50%;top:-1px;width:5px;height:5px;border-radius:50%;
-  background:var(--card);border:1.5px solid var(--purple);transform:translate(-50%,-50%)}
+.coin30-legend .sw.est{background:var(--purple)}
 .coin30-legend .sw.avg{width:12px;height:0;border-top:1.5px dashed #3b82f6;border-radius:0;opacity:.72}
 .coin30-stats{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   font-size:11.5px;color:var(--muted);font-family:var(--mono);font-variant-numeric:tabular-nums}
@@ -1644,8 +1642,12 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
   const yMax = (yPeak > 0 ? yPeak : 1) * 1.15;
   const hrMax = (maxThs > 0 ? maxThs : 1) * 1.18;
   const stepX = plotW / N;
-  const barW = Math.max(8, Math.min(20, stepX * 0.56));
+  const subGap = hasEst ? 2 : 0;
+  const pairW = hasEst ? Math.min(22, Math.max(12, stepX * 0.72)) : Math.max(8, Math.min(20, stepX * 0.56));
+  const barW = hasEst ? (pairW - subGap) / 2 : pairW;
   const cxOf = i => padL + stepX * (i + 0.5);
+  const coinCx = i => cxOf(i) - (hasEst ? (barW + subGap) / 2 : 0);
+  const estCx = i => cxOf(i) + (barW + subGap) / 2;
   const yOf = v => padT + plotH * (1 - Math.max(0, v) / yMax);
   const yHrOf = v => padT + plotH * (1 - Math.max(0, v) / hrMax);
   const baseY = padT + plotH;
@@ -1682,23 +1684,33 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
            rightTxt;
   }).join('');
 
-  // 获币/应得坐标点 & 30 根柱子
-  const pts = series.map((x, i) => [cxOf(i), yPeak > 0 ? yOf(x.coin) : baseY]);
-  const estPts = series.map((x, i) => (x.est > 0 ? [cxOf(i), yOf(x.est)] : null));
+  // 实得/应得双柱坐标点 & 并列柱状图
+  const pts = series.map((x, i) => [coinCx(i), yPeak > 0 ? yOf(x.coin) : baseY]);
+  const estPts = series.map((x, i) => (x.est > 0 ? [estCx(i), yOf(x.est)] : null));
   const hrPts = series.map((x, i) => (x.ths > 0 ? [cxOf(i), yHrOf(x.ths)] : null));
 
   const barsSvg = series.map((x, i) => {
     const isToday = (x.day === today) || (i === N - 1);
     const isPeak = (i === maxIdx && x.coin > 0);
-    const bx = (cxOf(i) - barW / 2).toFixed(1);
+    const rxC = hasEst ? '2.5' : '3.5';
+    const bx = (coinCx(i) - barW / 2).toFixed(1);
     const by = yPeak > 0 ? yOf(x.coin) : baseY;
     const bh = x.coin > 0 ? Math.max(3, baseY - by) : 2;
     const ry = x.coin > 0 ? (baseY - bh).toFixed(1) : (baseY - 2).toFixed(1);
     const fill = x.coin <= 0 ? 'var(--chart-grid)' : (isToday ? 'url(#c30Today)' : 'url(#c30Bar)');
     const peakMark = isPeak
-      ? `<circle cx="${cxOf(i).toFixed(1)}" cy="${Math.max(padT - 4, by - 6).toFixed(1)}" r="2.8" fill="#10b981" stroke="var(--card)" stroke-width="1.5"/>`
+      ? `<circle cx="${coinCx(i).toFixed(1)}" cy="${Math.max(padT - 4, by - 6).toFixed(1)}" r="2.6" fill="#10b981" stroke="var(--card)" stroke-width="1.5"/>`
       : '';
-    return `<rect class="coin30-bar" data-bi="${i}" x="${bx}" y="${ry}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3.5" fill="${fill}"/>${peakMark}`;
+    let estBar = '';
+    if (hasEst) {
+      const ex = (estCx(i) - barW / 2).toFixed(1);
+      const ey = x.est > 0 ? yOf(x.est) : baseY;
+      const eh = x.est > 0 ? Math.max(3, baseY - ey) : 2;
+      const ery = x.est > 0 ? (baseY - eh).toFixed(1) : (baseY - 2).toFixed(1);
+      const efill = x.est <= 0 ? 'var(--chart-grid)' : (isToday ? 'url(#c30EstToday)' : 'url(#c30Est)');
+      estBar = `<rect class="coin30-bar" data-bi="${i}" x="${ex}" y="${ery}" width="${barW.toFixed(1)}" height="${eh.toFixed(1)}" rx="${rxC}" fill="${efill}"/>`;
+    }
+    return `<rect class="coin30-bar" data-bi="${i}" x="${bx}" y="${ry}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="${rxC}" fill="${fill}"/>${estBar}${peakMark}`;
   }).join('');
 
   // 无算力采样时沿用获币浅色面积+折线；有算力时用琥珀色折线叠加展示算力走势（避免双线打架）
@@ -1732,27 +1744,6 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
       : ''
     ).join('');
     overlaySvg = hrAreas + hrLines + hrDots;
-  }
-
-  // 本日应得币数虚线折线（与左轴获币同尺度，方便直观对比实际柱与应得线）
-  let estSvg = '';
-  if (hasEst) {
-    const estSegs = [];
-    let ecur = [];
-    estPts.forEach(p => {
-      if (p) ecur.push(p);
-      else if (ecur.length) { estSegs.push(ecur); ecur = []; }
-    });
-    if (ecur.length) estSegs.push(ecur);
-    const estLines = estSegs.filter(s => s.length >= 2).map(s => {
-      const d = s.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
-      return `<path d="${d}" fill="none" stroke="var(--purple)" stroke-width="2" stroke-dasharray="5 3" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`;
-    }).join('');
-    const estDots = estPts.map(p => p
-      ? `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.4" fill="var(--card)" stroke="var(--purple)" stroke-width="1.6" pointer-events="none"/>`
-      : ''
-    ).join('');
-    estSvg = estLines + estDots;
   }
 
   // 日均获币虚线 + 左侧内嵌标签（避开右侧算力刻度）
@@ -1796,6 +1787,8 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
       `<defs>` +
         `<linearGradient id="c30Bar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity=".9"/><stop offset="100%" stop-color="#60a5fa" stop-opacity=".26"/></linearGradient>` +
         `<linearGradient id="c30Today" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#10b981" stop-opacity="1"/><stop offset="100%" stop-color="#34d399" stop-opacity=".35"/></linearGradient>` +
+        `<linearGradient id="c30Est" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#8b5cf6" stop-opacity=".82"/><stop offset="100%" stop-color="#a78bfa" stop-opacity=".22"/></linearGradient>` +
+        `<linearGradient id="c30EstToday" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7c3aed" stop-opacity=".95"/><stop offset="100%" stop-color="#a78bfa" stop-opacity=".35"/></linearGradient>` +
         `<linearGradient id="c30Area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity=".14"/><stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/></linearGradient>` +
         `<linearGradient id="c30HrArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f59e0b" stop-opacity=".14"/><stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/></linearGradient>` +
       `</defs>` +
@@ -1804,16 +1797,16 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
       barsSvg +
       avgSvg +
       overlaySvg +
-      estSvg +
       `<line id="coin30Guide" x1="0" y1="${padT}" x2="0" y2="${baseY}" stroke="var(--brand)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0" pointer-events="none"/>` +
       `<circle id="coin30Dot" cx="0" cy="0" r="4.2" fill="var(--brand)" stroke="var(--card)" stroke-width="2" opacity="0" pointer-events="none"/>` +
-      `<circle id="coin30EstDot" cx="0" cy="0" r="4.5" fill="var(--purple)" stroke="var(--card)" stroke-width="2" opacity="0" pointer-events="none"/>` +
+      `<circle id="coin30EstDot" cx="0" cy="0" r="4.2" fill="var(--purple)" stroke="var(--card)" stroke-width="2" opacity="0" pointer-events="none"/>` +
       `<circle id="coin30HrDot" cx="0" cy="0" r="4.8" fill="#f59e0b" stroke="var(--card)" stroke-width="2" opacity="0" pointer-events="none"/>` +
       xTicksSvg +
       hitsSvg +
     `</svg>`;
 
-  _coin30State = { series, today, todayFrac, bjHHMM, coinUnit, cnyRate, maxIdx, W, H, pts, estPts, hrPts, walletPools: (t && t.wallet_pools) || {} };
+  const gxs = series.map((_, i) => cxOf(i));
+  _coin30State = { series, today, todayFrac, bjHHMM, coinUnit, cnyRate, maxIdx, W, H, pts, estPts, hrPts, gxs, walletPools: (t && t.wallet_pools) || {} };
   _bindCoin30Events();
 }
 
@@ -1837,10 +1830,10 @@ function _bindCoin30Events() {
 
     svg.classList.add('has-hover');
     svg.querySelectorAll('.coin30-bar.active').forEach(el => el.classList.remove('active'));
-    const bar = svg.querySelector(`.coin30-bar[data-bi="${idx}"]`);
-    if (bar) bar.classList.add('active');
+    svg.querySelectorAll(`.coin30-bar[data-bi="${idx}"]`).forEach(el => el.classList.add('active'));
 
-    if (guide) { guide.setAttribute('x1', px.toFixed(1)); guide.setAttribute('x2', px.toFixed(1)); guide.setAttribute('opacity', '.85'); }
+    const gx = st.gxs ? st.gxs[idx] : px;
+    if (guide) { guide.setAttribute('x1', gx.toFixed(1)); guide.setAttribute('x2', gx.toFixed(1)); guide.setAttribute('opacity', '.85'); }
     if (dot) {
       if (item.coin > 0) {
         dot.setAttribute('cx', px.toFixed(1)); dot.setAttribute('cy', py.toFixed(1)); dot.setAttribute('opacity', '1');
@@ -1906,7 +1899,7 @@ function _bindCoin30Events() {
 
     // 将提示框精准定位在柱子、应得线与算力点的较高处上方，并限制在容器宽度内不裁切
     const rect = svg.getBoundingClientRect();
-    const xPx = (px / st.W) * rect.width;
+    const xPx = (gx / st.W) * rect.width;
     const topY = Math.min(py, hp ? hp[1] : py, ep ? ep[1] : py);
     const yPx = (topY / st.H) * rect.height;
     const halfW = (tip.offsetWidth || 130) / 2 + 6;
