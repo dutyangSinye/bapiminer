@@ -7,6 +7,7 @@ import ast
 import copy
 import hashlib
 import io
+import json
 import queue
 import sys
 import tempfile
@@ -884,6 +885,74 @@ class TestSingleKernelGuarantee(EngineCase):
             mc._real_exe_path_from_pending(r"D:\kkkkk\BaPiMiner.new.exe"),
             r"D:\kkkkk\BaPiMiner.exe",
         )
+
+    def test_wildrig_total_fallback_bzminer_filter_and_metrics_display(self):
+        # BzMiner devices[] containing CPU/iGPU ahead of real GPUs
+        bz_with_cpu = {
+            "devices": [
+                {"type": "cpu", "name": "Intel(R) Core(TM) i7-4790K", "hashrate": 0.091e12},
+                {"type": "nvidia", "name": "NVIDIA GeForce RTX 3080 Ti", "hashrate": 115.756e12},
+                {"type": "nvidia", "name": "NVIDIA GeForce RTX 3060 Ti", "hashrate": 66.604e12},
+            ]
+        }
+        self.assertEqual(mc.parse_gpu_rates(bz_with_cpu, 2), [115.756, 66.604])
+
+        # WildRig hashrate.total dropping #0 is repaired from all-positive threads sum
+        wr_json = json.dumps({
+            "hashrate": {
+                "total": [197.17e12, 197.17e12, 197.17e12],
+                "threads": [[99.172e12], [98.304e12], [98.868e12]],
+            },
+            "results": {"shares_good": 5, "shares_rejected": [0]},
+        }).encode("utf-8")
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return wr_json
+
+        with patch.object(mc, "_open", return_value=_Resp()):
+            mi = mc.poll_miner_api("wildrig", 17799, ngpu=3)
+        self.assertAlmostEqual(mi["ths"], 296.344, places=3)
+        self.assertEqual(mi["gpu_rates"], [99.172, 98.304, 98.868])
+
+        # metrics_from_stats hides misleading 0.1 TH/s when sum disagrees with total
+        m_bad = mc.metrics_from_stats({
+            "ths": 178.2,
+            "gpus": [
+                {"model": "NVIDIA GeForce RTX 3080 Ti", "ths": 0.1, "temp": 55, "power": 238, "fan": 60},
+                {"model": "NVIDIA GeForce RTX 3060 Ti", "ths": 107.8, "temp": 44, "power": 53, "fan": 60},
+            ],
+        })
+        self.assertNotIn("0.1 TH/s", m_bad["gpu_text"])
+        self.assertIn("单卡算力待校准", m_bad["gpu_text"])
+
+        # Aligned WildRig shows real per-card TH/s
+        m_ok = mc.metrics_from_stats({
+            "ths": 296.344,
+            "gpus": [
+                {"model": "NVIDIA GeForce RTX 5060 Ti", "ths": 99.172, "temp": 66, "power": 150, "fan": 48},
+                {"model": "NVIDIA GeForce RTX 5060 Ti", "ths": 98.304, "temp": 67, "power": 137, "fan": 49},
+                {"model": "NVIDIA GeForce RTX 5060 Ti", "ths": 98.868, "temp": 63, "power": 134, "fan": 50},
+            ],
+        })
+        self.assertIn("99.2 TH/s", m_ok["gpu_text"])
+        self.assertNotIn("待校准", m_ok["gpu_text"])
+
+        # Redaction masks wallet/pool/user fields
+        red = mc._redact_miner_api({
+            "wallet": "prl1secret",
+            "pool": "stratum+tcp://x:1",
+            "devices": [{"name": "RTX 3080 Ti", "hashrate": 123}],
+        })
+        self.assertEqual(red["wallet"], "<redacted>")
+        self.assertEqual(red["pool"], "<redacted>")
+        self.assertEqual(red["devices"][0]["name"], "RTX 3080 Ti")
 
 
 if __name__ == "__main__":

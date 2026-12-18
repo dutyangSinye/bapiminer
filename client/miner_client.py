@@ -120,7 +120,7 @@ def save_config(cfg):
         return False
 
 # 发版时与 BaPiMiner.spec 的 version 一起改：中控端也用 data/client_release.json 里的同值
-CLIENT_VERSION = "1.13.0.24"
+CLIENT_VERSION = "1.13.0.25"
 EXE_PATH = sys.executable if getattr(sys, "frozen", False) else ""
 
 # ---------------------------------------------------------------- 升级链路信任根
@@ -1774,6 +1774,50 @@ _GPU_RATE_BAD_KEY_RE = re.compile(
 )
 
 
+_API_REDACT_RE = re.compile(
+    r"(?:wallet|user|worker|pass|pwd|pool|login|email|auth|token|secret|url|address|rig_id|worker_id)",
+    re.I,
+)
+
+
+def _redact_miner_api(obj, key=""):
+    """递归脱敏内核 API JSON 中的钱包、矿池与凭据字符串，仅保留结构与数值。"""
+    if isinstance(obj, dict):
+        return {str(k): _redact_miner_api(v, str(k)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_redact_miner_api(x, key) for x in obj[:32]]
+    if isinstance(obj, str) and key and _API_REDACT_RE.search(key):
+        return "<redacted>" if obj else ""
+    return obj
+
+
+def _is_non_gpu_device(dev):
+    if not isinstance(dev, dict):
+        return False
+    t = str(dev.get("type") or dev.get("kind") or "").strip().lower()
+    nm = str(dev.get("name") or dev.get("model") or "").strip().lower()
+    if t == "cpu" or nm == "cpu":
+        return True
+    if any(k in nm for k in ("intel(r)", "intel ", "uhd graphics", "hd graphics", "iris ", "radeon(tm) graphics")):
+        return True
+    return False
+
+
+def _filter_miner_devices(data, n):
+    """若矿工 API（如 BzMiner）的 devices[] 含 CPU/核显导致数量 > n，先滤出独显再按索引取。"""
+    if not isinstance(data, dict) or not isinstance(data.get("devices"), list):
+        return data
+    devs = data["devices"]
+    if len(devs) <= n:
+        return data
+    filtered = [d for d in devs if not _is_non_gpu_device(d)]
+    if filtered and len(filtered) != len(devs):
+        copy_d = dict(data)
+        copy_d["devices"] = filtered
+        return copy_d
+    return data
+
+
 def parse_gpu_rates(data, n):
     """取每张卡的算力，按 GPU 索引归位（长度 = n）。
 
@@ -1783,6 +1827,7 @@ def parse_gpu_rates(data, n):
     """
     if n <= 0:
         return []
+    data = _filter_miner_devices(data, n)
     best = {}  # idx -> (score, seq, val)
     seq = 0
 
@@ -1942,7 +1987,14 @@ def poll_miner_api(api_type, port, ngpu=0):
         with _open(req, 6) as r:
             data = json.loads(r.read().decode("utf-8", "replace"))
         m = parse_miner(api_type, data)
-        m["gpu_rates"] = parse_gpu_rates(data, ngpu)
+        rates = parse_gpu_rates(data, ngpu)
+        m["gpu_rates"] = rates
+        # WildRig 0.52.x 实测在部分 3 卡机（如 eee）上 hashrate.total 会漏算 #0，
+        # 仅返回 #1+#2，而 hashrate.threads 已含全部 3 卡真实算力；此处按单卡合计兜底修正。
+        if api_type == "wildrig" and len(rates) >= 2 and all(x > 0 for x in rates):
+            rate_sum = sum(rates)
+            if rate_sum > (m.get("ths") or 0.0) * 1.05:
+                m["ths"] = round(rate_sum, 9)
         m["alive"] = True
         m["type"] = api_type
         return m
@@ -2681,12 +2733,24 @@ def metrics_from_stats(st):
     gpus = st.get("gpus") or []
     inc = st.get("income")
     up = st.get("uptime") or 0
+    total_ths = float(st.get("ths") or 0)
+    gpu_sum = sum(float(g.get("ths") or 0) for g in gpus)
+    # 若多卡合计与总算力严重对不上（如 BzMiner 单卡索引错位把 3080 Ti 标成 0.1 TH/s），
+    # 或内核不回报单卡算力（合计为 0），显示「—」避免误导成显卡停挖/丢卡。
+    rates_missing = len(gpus) >= 2 and total_ths > 0 and gpu_sum <= 0
+    rates_mismatch = (
+        len(gpus) >= 2 and total_ths > 0 and gpu_sum > 0
+        and abs(total_ths - gpu_sum) > max(10.0, total_ths * 0.20)
+    )
     gpu_text = "   ·   ".join(
-        "%s   %.1f TH/s   %.0f°C   %.0fW" % (
+        "%s   %s   %.0f°C   %.0fW" % (
             (g.get("model") or "GPU").replace("NVIDIA GeForce ", ""),
-            g.get("ths") or 0, g.get("temp") or 0, g.get("power") or 0)
+            "—" if (rates_missing or rates_mismatch) else ("%.1f TH/s" % (g.get("ths") or 0)),
+            g.get("temp") or 0, g.get("power") or 0)
         for g in gpus) if gpus else ("未检测到 NVIDIA GPU"
                                      + ("（%s）" % GPU_DIAG if GPU_DIAG else ""))
+    if gpus and rates_mismatch:
+        gpu_text += "   ·   (单卡算力待校准)"
     if gpus and GPU_DIAG:
         gpu_text += "   ·   ⚠ " + GPU_DIAG
     return {
@@ -2963,9 +3027,27 @@ class MiningEngine:
                 return True, "已在使用内核 %s" % KERNELS[key]["label"]
             return self.install_kernel(key)
         if cmd == "get_log":
-            # 诊断用：把客户端日志尾部（含矿工 stdout/stderr）带回中控。
-            # 同时回报文件路径/大小/mtime —— 之前拿到的是旧文件内容，
-            # 就是因为不知道客户端实际在写哪个 log。
+            # 诊断用：默认返回 client.log 尾部；若传 {"miner_api": true, "path": "..."} 则只读抓取
+            # 本机内核 API（严格白名单路径 + 自动脱敏钱包/矿池/凭据字段），用于核对多卡 JSON 结构。
+            if isinstance(arg, dict) and arg.get("miner_api"):
+                k = KERNELS.get(self.cfg.get("kernel")) or {}
+                port = int(k.get("api_port") or 0)
+                if not port:
+                    return False, "当前内核没有本地 API 端口"
+                default_path = "api/snapshot" if k.get("api") == "bzminer" else ""
+                sub_path = str(arg.get("path") if "path" in arg else default_path).lstrip("/")
+                if sub_path not in ("", "api/snapshot", "api/gpus", "2/summary"):
+                    return False, "不允许的 API 路径：%s" % sub_path
+                url = "http://127.0.0.1:%d/%s" % (port, sub_path)
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "bapiminer-diag/1.0"})
+                    with _open(req, 5) as r:
+                        raw_obj = json.loads(r.read().decode("utf-8", "replace"))
+                    clean_obj = _redact_miner_api(raw_obj)
+                    txt = json.dumps(clean_obj, ensure_ascii=False, separators=(",", ":"))
+                    return True, ("==== MINER_API %s ====\n%s" % (url, txt))[:5900]
+                except Exception as e:  # noqa: BLE001
+                    return False, "读取内核 API 失败（%s）：%s" % (url, e)
             try:
                 n = 200
                 try:
