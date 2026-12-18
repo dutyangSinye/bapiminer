@@ -120,7 +120,7 @@ def save_config(cfg):
         return False
 
 # 发版时与 BaPiMiner.spec 的 version 一起改：中控端也用 data/client_release.json 里的同值
-CLIENT_VERSION = "1.13.0.23"
+CLIENT_VERSION = "1.13.0.24"
 EXE_PATH = sys.executable if getattr(sys, "frozen", False) else ""
 
 # ---------------------------------------------------------------- 升级链路信任根
@@ -1516,50 +1516,159 @@ def build_cmd(kernel, kernel_dir, algo_label, pool_url, wallet, worker):
 
 # ---------------------------------------------------------------- 采集/解析
 
-GPU_DIAG = ""      # 最近一次显卡检测失败的原因（界面用，空串表示正常）
+GPU_DIAG = ""           # 最近一次显卡检测失败或异常的原因（界面用，空串表示正常）
+_GPU_MAX_SEEN = 0       # 本进程历史上见到的最大显卡数量，用于检测偶发少卡
+_GPU_LAST_WARN_N = -1   # 避免同一掉卡状态每 10 秒刷屏日志
 
 
-def query_gpus():
-    """列显卡。取不到时把原因记进 GPU_DIAG，别再只显示「未检测到」。"""
-    global GPU_DIAG
-    cmd = ["nvidia-smi", "--query-gpu=index,name,temperature.gpu,utilization.gpu,"
-           "memory.used,memory.total,fan.speed,power.draw",
-           "--format=csv,noheader,nounits"]
+def _nvidia_smi_bin():
+    """定位 nvidia-smi 可执行文件（优先 PATH，兜底常见安装路径）。"""
+    hit = shutil.which("nvidia-smi")
+    if hit:
+        return hit
+    if os.name == "nt":
+        for p in (
+            r"C:\Windows\System32\nvidia-smi.exe",
+            r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
+        ):
+            if os.path.isfile(p):
+                return p
+    return "nvidia-smi"
+
+
+def _decode_cmd_out(raw):
+    if not raw:
+        return ""
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=10,
-                           startupinfo=hidden_startupinfo(),
-                           creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
-    except FileNotFoundError:
-        GPU_DIAG = "找不到 nvidia-smi：本机没装 NVIDIA 驱动，或本来就没有 NVIDIA 显卡"
-        return []
-    except Exception as e:  # noqa: BLE001
-        GPU_DIAG = "调用 nvidia-smi 失败：%s" % e
-        return []
-    out = (r.stdout or b"").decode("utf-8", "replace")
-    err = (r.stderr or b"").decode("utf-8", "replace")
-    if r.returncode != 0 or not out.strip():
-        first = ((err or out).strip().splitlines() or [""])[0][:140]
-        GPU_DIAG = ("nvidia-smi 报错：" + first) if first else "nvidia-smi 无输出（驱动可能没就绪）"
-        if "couldn't communicate" in (err or "").lower() \
-                or "unable to determine" in (err or "").lower():
-            GPU_DIAG = "NVIDIA 驱动异常（nvidia-smi 连不上驱动），建议重装驱动或重启"
-        return []
-    GPU_DIAG = ""
-    gpus = []
-    for line in out.strip().splitlines():
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        enc = "gbk" if os.name == "nt" else "utf-8"
+        return raw.decode(enc, "replace")
+
+
+def _parse_nvidia_smi_csv(out):
+    """逐行容错解析 nvidia-smi CSV；支持型号含逗号、去重并按 index 升序。"""
+    def _f(v):
+        try:
+            x = float(v)
+            return x if x == x else 0.0  # 排除 NaN
+        except (TypeError, ValueError):
+            return 0.0
+
+    by_idx = {}
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 8:
             continue
+        try:
+            idx = int(parts[0])
+        except (TypeError, ValueError):
+            continue
+        if idx < 0:
+            continue
+        # 末 6 列固定为 temp/util/mem_used/mem_total/fan/power；中间拼接兼容型号含逗号
+        model = ", ".join(parts[1:-6]).strip()
+        tail = parts[-6:]
+        by_idx[idx] = {
+            "index": idx, "model": model,
+            "temp": _f(tail[0]), "util": _f(tail[1]),
+            "mem_used": _f(tail[2]), "mem_total": _f(tail[3]),
+            "fan": _f(tail[4]), "power": _f(tail[5]),
+        }
+    return [by_idx[k] for k in sorted(by_idx)]
 
-        def _f(v):
-            try:
-                return float(v)
-            except (TypeError, ValueError):
-                return 0.0
-        gpus.append({"index": int(parts[0] or 0), "model": parts[1], "temp": _f(parts[2]),
-                     "util": _f(parts[3]), "mem_used": _f(parts[4]), "mem_total": _f(parts[5]),
-                     "fan": _f(parts[6]), "power": _f(parts[7])})
-    return gpus
+
+def _stderr_has_gpu_error(err):
+    el = (err or "").lower()
+    return any(k in el for k in (
+        "gpu is lost", "unable to determine", "couldn't communicate",
+        "driver error", "nvml", "err!", "failed",
+    ))
+
+
+def query_gpus(retries=2, timeout=15):
+    """列显卡（带重试、单行容错、保留 stderr 诊断及少卡告警）。"""
+    global GPU_DIAG, _GPU_MAX_SEEN, _GPU_LAST_WARN_N
+    bin_path = _nvidia_smi_bin()
+    cmd = [bin_path, "--query-gpu=index,name,temperature.gpu,utilization.gpu,"
+           "memory.used,memory.total,fan.speed,power.draw",
+           "--format=csv,noheader,nounits"]
+    best_gpus, best_rc, best_err, best_out = [], -1, "", ""
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=timeout,
+                               startupinfo=hidden_startupinfo(),
+                               creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+        except FileNotFoundError:
+            GPU_DIAG = "找不到 nvidia-smi：本机没装 NVIDIA 驱动，或本来就没有 NVIDIA 显卡"
+            return []
+        except subprocess.TimeoutExpired:
+            best_err = "调用 nvidia-smi 超时（>%ds）" % timeout
+            if attempt + 1 < attempts:
+                time.sleep(0.4)
+                continue
+            break
+        except Exception as e:  # noqa: BLE001
+            best_err = "调用 nvidia-smi 失败：%s" % e
+            if attempt + 1 < attempts:
+                time.sleep(0.4)
+                continue
+            break
+        out = _decode_cmd_out(r.stdout)
+        err = _decode_cmd_out(r.stderr)
+        gpus = _parse_nvidia_smi_csv(out)
+        # 取有效卡数最多的一次；卡数相同时优先返回码 0 且 stderr 干净的结果
+        cand_key = (len(gpus), int(r.returncode == 0), int(not _stderr_has_gpu_error(err)))
+        best_key = (len(best_gpus), int(best_rc == 0), int(not _stderr_has_gpu_error(best_err)))
+        if attempt == 0 or cand_key > best_key:
+            best_gpus, best_rc, best_err, best_out = gpus, r.returncode, err, out
+        need_retry = (
+            r.returncode != 0
+            or not gpus
+            or _stderr_has_gpu_error(err)
+            or (_GPU_MAX_SEEN > 0 and len(gpus) < _GPU_MAX_SEEN)
+        )
+        if not need_retry:
+            break
+        if attempt + 1 < attempts:
+            time.sleep(0.4)
+
+    first_err = ((best_err or best_out).strip().splitlines() or [""])[0][:140]
+    if not best_gpus:
+        if "couldn't communicate" in (best_err or "").lower() \
+                or "unable to determine" in (best_err or "").lower():
+            GPU_DIAG = "NVIDIA 驱动异常（nvidia-smi 连不上驱动），建议重装驱动或重启"
+        elif first_err:
+            GPU_DIAG = ("nvidia-smi 报错：" + first_err) if best_rc != 0 else first_err
+        else:
+            GPU_DIAG = "nvidia-smi 无输出（驱动可能没就绪）"
+        if _GPU_MAX_SEEN > 0 and _GPU_LAST_WARN_N != 0:
+            _GPU_LAST_WARN_N = 0
+            log_write("⚠ 检测到显卡数量变少：0/%d 张（%s）" % (_GPU_MAX_SEEN, GPU_DIAG))
+        return []
+
+    if len(best_gpus) > _GPU_MAX_SEEN:
+        _GPU_MAX_SEEN = len(best_gpus)
+        _GPU_LAST_WARN_N = len(best_gpus)
+
+    if len(best_gpus) < _GPU_MAX_SEEN:
+        GPU_DIAG = "检测到显卡变少：%d/%d 张%s" % (
+            len(best_gpus), _GPU_MAX_SEEN,
+            ("；" + first_err) if (_stderr_has_gpu_error(best_err) and first_err) else "",
+        )
+        if _GPU_LAST_WARN_N != len(best_gpus):
+            _GPU_LAST_WARN_N = len(best_gpus)
+            log_write("⚠ " + GPU_DIAG)
+    elif _stderr_has_gpu_error(best_err) and first_err:
+        GPU_DIAG = "nvidia-smi 告警：" + first_err
+    else:
+        GPU_DIAG = ""
+        _GPU_LAST_WARN_N = len(best_gpus)
+    return best_gpus
 
 
 def _to_ths(v):
@@ -1659,12 +1768,35 @@ def _best_hashrate(data):
     return round(cands[0][1], 9)
 
 
+_GPU_RATE_BAD_KEY_RE = re.compile(
+    r"(?:eff|watt|ratio|per_w|unit|target|stale|invalid|reject|accept|error|count|temp|fan|power|mem|volt|clock|bus|idx|index|diff)",
+    re.I,
+)
+
+
 def parse_gpu_rates(data, n):
-    """取每张卡的算力，按 GPU 索引归位（长度 = n）。"""
+    """取每张卡的算力，按 GPU 索引归位（长度 = n）。
+
+    对多字段 API（如 BzMiner /api/snapshot）按字段可信度打分，
+    避免后置的效率/能耗比/子矿池等衍生字段把真实单卡算力覆盖成极小值；
+    同时兼容 SRBMiner algorithms[0].hashrate.gpu 与 WildRig hashrate.threads。
+    """
     if n <= 0:
         return []
-    found = {}
-    # SRBMiner 3.8.3+：algorithms[0].hashrate.gpu = {"gpu1": H/s, "gpu2": H/s, "total": ...}
+    best = {}  # idx -> (score, seq, val)
+    seq = 0
+
+    def _put(idx, val, score):
+        nonlocal seq
+        if idx < 0 or val <= 0:
+            return
+        seq += 1
+        prev = best.get(idx)
+        # 高分字段优先；同分保留更靠后的窗口（如 [10s, 60s, 15m] 中的 15m）
+        if prev is None or score > prev[0] or (score == prev[0] and seq > prev[1]):
+            best[idx] = (score, seq, float(val))
+
+    # 1) SRBMiner 3.8.3+：algorithms[0].hashrate.gpu = {"gpu1": H/s, "gpu2": H/s, "total": ...}
     try:
         algs = data.get("algorithms") if isinstance(data, dict) else None
         if isinstance(algs, list) and algs:
@@ -1672,23 +1804,74 @@ def parse_gpu_rates(data, n):
             g = hr.get("gpu") if isinstance(hr.get("gpu"), dict) else {}
             for k, v in g.items():
                 mt = re.match(r"gpu(\d+)$", str(k))
-                if mt and isinstance(v, (int, float)) and v > 0:
-                    found[int(mt.group(1)) - 1] = round(float(v) * 1e-12, 3)   # H/s → TH/s
+                if mt and isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                    _put(int(mt.group(1)) - 1, float(v) * 1e-12, 95)
     except Exception:  # noqa: BLE001
         pass
+
+    # 2) WildRig / XMRig 风格：hashrate.threads = [[10s, 60s, 15m], ...]
+    try:
+        hr_obj = data.get("hashrate") if isinstance(data, dict) else None
+        threads = hr_obj.get("threads") if isinstance(hr_obj, dict) else None
+        if isinstance(threads, list):
+            for ti, item in enumerate(threads):
+                vals = item if isinstance(item, list) else [item]
+                pos_vals = [_to_ths(x) for x in vals if _to_ths(x) > 0]
+                if pos_vals:
+                    _put(ti, pos_vals[-1], 80)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 3) 通用遍历（SRBMiner algorithms[0].hashrate.gpu[i] / BzMiner devices[i].hashrate 等）
     for path, k, v in _flatten_hr(data):
         pl, kl = path.lower(), k.lower()
         if not (re.search(r"hashrate|hash_rate|performance", kl) or "hashrate" in pl):
             continue
-        if isinstance(v, (list, dict)) or "unit" in kl:
+        if isinstance(v, (list, dict)) or _GPU_RATE_BAD_KEY_RE.search(kl):
             continue
         mt = re.search(r"(?:gpus?|devices?|cards?)\[(\d+)\]", pl)
         if not mt:
             continue
+        tail = pl[mt.end():]
+        if any(seg in tail for seg in (".pool", ".pools[", ".share", ".eff", ".watt", ".diff")):
+            continue
         val = _to_ths(v)
-        if val > 0:
-            found[int(mt.group(1))] = val      # 后写覆盖前值：窗口越后越稳
-    return [round(found.get(i, 0.0), 3) for i in range(n)]
+        if val <= 0:
+            continue
+        # 直属 devices[i].hashrate / gpu[i][w] 评分最高，避免被子字段或模糊字段覆盖
+        if re.fullmatch(r"(?:\[\d+\])?", tail):
+            score = 88
+        elif re.fullmatch(r"\.(?:hashrate|hash_rate|performance|gpu_hashrate)(?:\[\d+\])?", tail):
+            score = 85
+        elif re.fullmatch(r"\.(?:hashrate|hash_rate)(?:_\d+[smh]|_avg|avg)?", tail):
+            score = 70
+        elif kl in ("hashrate", "hash_rate", "performance"):
+            score = 60
+        else:
+            score = 35
+        _put(int(mt.group(1)), val, score)
+
+    return [round(best[i][2], 3) if i in best else 0.0 for i in range(n)]
+
+
+def map_gpu_rates(gpus, rates):
+    """把 per-GPU 算力映射回 gpus 列表（兼容中间卡掉线导致 index 空洞，如 [0, 2]）。"""
+    if not gpus:
+        return
+    rates = rates or []
+    indices = [int(g.get("index") or 0) for g in gpus]
+    contiguous = (indices == list(range(len(gpus))))
+    for pos, g in enumerate(gpus):
+        idx = indices[pos]
+        if contiguous:
+            g["ths"] = rates[idx] if idx < len(rates) else 0.0
+        elif pos < len(rates):
+            # 索引有空洞时优先按活跃槽位顺序匹配（避免 #2 越界成 0.0）
+            g["ths"] = rates[pos]
+        elif idx < len(rates):
+            g["ths"] = rates[idx]
+        else:
+            g["ths"] = 0.0
 
 
 def s_ok(v):
@@ -2498,6 +2681,14 @@ def metrics_from_stats(st):
     gpus = st.get("gpus") or []
     inc = st.get("income")
     up = st.get("uptime") or 0
+    gpu_text = "   ·   ".join(
+        "%s   %.1f TH/s   %.0f°C   %.0fW" % (
+            (g.get("model") or "GPU").replace("NVIDIA GeForce ", ""),
+            g.get("ths") or 0, g.get("temp") or 0, g.get("power") or 0)
+        for g in gpus) if gpus else ("未检测到 NVIDIA GPU"
+                                     + ("（%s）" % GPU_DIAG if GPU_DIAG else ""))
+    if gpus and GPU_DIAG:
+        gpu_text += "   ·   ⚠ " + GPU_DIAG
     return {
         "t": "metrics",
         "ths": "%.1f" % (st.get("ths") or 0),
@@ -2506,12 +2697,7 @@ def metrics_from_stats(st):
             max((g.get("temp") or 0) for g in gpus),
             max((g.get("fan") or 0) for g in gpus))) if gpus else "—",
         "income": ("¥%.0f" % inc) if inc else "—",
-        "gpu_text": "   ·   ".join(
-            "%s   %.1f TH/s   %.0f°C   %.0fW" % (
-                (g.get("model") or "GPU").replace("NVIDIA GeForce ", ""),
-                g.get("ths") or 0, g.get("temp") or 0, g.get("power") or 0)
-            for g in gpus) if gpus else ("未检测到 NVIDIA GPU"
-                                         + ("（%s）" % GPU_DIAG if GPU_DIAG else "")),
+        "gpu_text": gpu_text,
         "uptime": "%d:%02d:%02d" % (up // 3600, up % 3600 // 60, up % 60) if up else "—",
     }
 
@@ -3212,10 +3398,7 @@ class MiningEngine:
                 # 采集
                 gpus = query_gpus()
                 mi = poll_miner_api(api_type, api_port, len(gpus))
-                rates = mi.get("gpu_rates") or []
-                for _g in gpus:
-                    _i = int(_g.get("index") or 0)
-                    _g["ths"] = rates[_i] if _i < len(rates) else 0.0
+                map_gpu_rates(gpus, mi.get("gpu_rates") or [])
                 model = (gpus[0].get("model") if gpus else "") or ""
                 self.stats.update({
                     "ths": mi.get("ths") or 0.0,
@@ -5144,6 +5327,12 @@ def selftest():
     return 0 if ok else 1
 
 
+def _real_exe_path_from_pending(exe):
+    """由 *.new.exe 推导正式路径，避免把 BaPiMiner.exe.new.exe 拼成 .exe.exe。"""
+    stem = exe[:-len(".new.exe")]
+    return stem if stem.lower().endswith(".exe") else (stem + ".exe")
+
+
 def install_self_if_pending():
     """当自己是以 .new.exe 身份运行时，把自己改名到正式路径并重启。
 
@@ -5156,7 +5345,7 @@ def install_self_if_pending():
     exe = os.path.abspath(sys.executable)
     if not exe.lower().endswith(".new.exe"):
         return False
-    real = exe[:-len(".new.exe")] + ".exe"
+    real = _real_exe_path_from_pending(exe)
     # 等可能还在退出的旧进程
     for _ in range(40):
         try:

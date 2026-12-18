@@ -778,6 +778,113 @@ class TestSingleKernelGuarantee(EngineCase):
         self.assertIn("（v9.9）", msg2)
         self.assertNotIn("vv", msg2)
 
+    def test_parse_nvidia_smi_csv_and_query_gpus_retry(self):
+        raw = "\n".join([
+            "2, NVIDIA GeForce RTX 5060 Ti, 62, 100, 700, 8151, [N/A], 134.2",
+            "bad-line-with-no-commas",
+            "notanint, Broken GPU, 1, 2, 3, 4, 5, 6",
+            "0, Quadro, Foo Edition, 55, 99, 1024, 8192, 50, NaN",
+            "2, NVIDIA GeForce RTX 5060 Ti, 63, 100, 700, 8151, 48, 135.0",
+        ])
+        parsed = mc._parse_nvidia_smi_csv(raw)
+        self.assertEqual([g["index"] for g in parsed], [0, 2])
+        self.assertEqual(parsed[0]["model"], "Quadro, Foo Edition")
+        self.assertEqual(parsed[0]["power"], 0.0)
+        self.assertEqual(parsed[1]["power"], 135.0)
+
+        old_max, old_warn, old_diag = mc._GPU_MAX_SEEN, mc._GPU_LAST_WARN_N, mc.GPU_DIAG
+        calls = []
+
+        class _Res:
+            def __init__(self, rc, out, err=b""):
+                self.returncode, self.stdout, self.stderr = rc, out, err
+
+        try:
+            mc._GPU_MAX_SEEN = 0
+            mc._GPU_LAST_WARN_N = -1
+            mc.GPU_DIAG = ""
+            # First poll sees 3 GPUs
+            full = (
+                "0, RTX 5060 Ti, 60, 100, 700, 8151, 50, 140\n"
+                "1, RTX 5060 Ti, 61, 100, 700, 8151, 50, 140\n"
+                "2, RTX 5060 Ti, 62, 100, 700, 8151, 50, 140\n"
+            ).encode()
+            partial = (
+                "0, RTX 5060 Ti, 60, 100, 700, 8151, 50, 140\n"
+                "1, RTX 5060 Ti, 61, 100, 700, 8151, 50, 140\n"
+            ).encode()
+
+            def fake_run(cmd, **kw):
+                calls.append(1)
+                if len(calls) == 1:
+                    return _Res(0, full)
+                if len(calls) == 2:
+                    return _Res(0, partial, b"Unable to determine the device handle for GPU 0000:03:00.0")
+                return _Res(0, full)
+
+            with patch.object(mc.subprocess, "run", side_effect=fake_run), \
+                 patch.object(mc.time, "sleep"):
+                g1 = mc.query_gpus()
+                self.assertEqual(len(g1), 3)
+                # Second call drops to 2 on first attempt, retries and recovers 3!
+                g2 = mc.query_gpus()
+                self.assertEqual(len(g2), 3)
+                self.assertEqual(len(calls), 3)
+                self.assertEqual(mc.GPU_DIAG, "")
+
+            # Persistent drop preserves GPU_DIAG and stderr reason
+            with patch.object(mc.subprocess, "run", return_value=_Res(
+                    0, partial, b"GPU is lost on 0000:03:00.0")), \
+                 patch.object(mc.time, "sleep"):
+                g3 = mc.query_gpus()
+                self.assertEqual(len(g3), 2)
+                self.assertIn("2/3", mc.GPU_DIAG)
+                self.assertIn("GPU is lost", mc.GPU_DIAG)
+        finally:
+            mc._GPU_MAX_SEEN, mc._GPU_LAST_WARN_N, mc.GPU_DIAG = old_max, old_warn, old_diag
+
+    def test_parse_gpu_rates_bzminer_wildrig_gap_and_pending_exe_path(self):
+        # BzMiner multi-field: trailing efficiency/pool hashrate must NOT overwrite real hashrate
+        bz = {
+            "devices": [
+                {
+                    "hashrate": [120e12, 138e12, 140e12],
+                    "hashrate_eff": 0.055e12,
+                    "hashrate_per_watt": 0.04e12,
+                    "pools": [{"hashrate": 12e12}],
+                },
+                {
+                    "hashrate": 83e12,
+                    "hashrate_eff": 0.03e12,
+                },
+            ]
+        }
+        self.assertEqual(mc.parse_gpu_rates(bz, 2), [140.0, 83.0])
+
+        # WildRig hashrate.threads format
+        wr = {
+            "hashrate": {
+                "total": [290e12, 295e12, 296e12],
+                "threads": [[95e12, 98e12, 99.1e12], [94e12, 97e12, 98.5e12], [96e12, 98e12, 98.4e12]],
+            }
+        }
+        self.assertEqual(mc.parse_gpu_rates(wr, 3), [99.1, 98.5, 98.4])
+
+        # Non-contiguous nvidia-smi indices [0, 2] map cleanly without out-of-bounds zeroing
+        gpus_gap = [{"index": 0}, {"index": 2}]
+        mc.map_gpu_rates(gpus_gap, [120.5, 94.2])
+        self.assertEqual([g["ths"] for g in gpus_gap], [120.5, 94.2])
+
+        # Pending exe target path avoids .exe.exe double suffix
+        self.assertEqual(
+            mc._real_exe_path_from_pending(r"D:\kkkkk\BaPiMiner.exe.new.exe"),
+            r"D:\kkkkk\BaPiMiner.exe",
+        )
+        self.assertEqual(
+            mc._real_exe_path_from_pending(r"D:\kkkkk\BaPiMiner.new.exe"),
+            r"D:\kkkkk\BaPiMiner.exe",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
