@@ -46,6 +46,7 @@
 import hashlib
 import hmac
 import json
+import math
 import os
 import shutil
 import re
@@ -2439,18 +2440,96 @@ def log_probe_reject(client_ip, name, reason):
         pass
 
 
+def _safe_num(val, default=0.0):
+    try:
+        x = float(val)
+        return x if math.isfinite(x) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val, default=0):
+    try:
+        if isinstance(val, bool):
+            return default
+        return int(val)
+    except (TypeError, ValueError):
+        try:
+            x = float(val)
+            return int(x) if math.isfinite(x) else default
+        except (TypeError, ValueError):
+            return default
+
+
+def _clean_text(val, maxlen=128, strip_angles=True):
+    s = "".join(ch for ch in str(val if val is not None else "") if ord(ch) >= 32 and ord(ch) != 127)
+    if strip_angles:
+        s = s.replace("<", "").replace(">", "")
+    return s.strip()[:maxlen]
+
+
+def _sanitize_gpus(raw_gpus):
+    out = []
+    if not isinstance(raw_gpus, list):
+        return out
+    for i, g in enumerate(raw_gpus[:32]):
+        if not isinstance(g, dict):
+            continue
+        idx = _safe_int(g.get("index"), default=i)
+        if idx < 0 or idx > 64:
+            idx = i
+        out.append({
+            "index": idx,
+            "model": _clean_text(g.get("model"), maxlen=80),
+            "temp": round(_safe_num(g.get("temp")), 2),
+            "util": round(_safe_num(g.get("util")), 2),
+            "mem_used": round(_safe_num(g.get("mem_used")), 2),
+            "mem_total": round(_safe_num(g.get("mem_total")), 2),
+            "fan": round(_safe_num(g.get("fan")), 2),
+            "power": round(_safe_num(g.get("power")), 2),
+            "ths": round(_safe_num(g.get("ths")), 4),
+        })
+    return out
+
+
+def _sanitize_miners(raw_miners):
+    out = []
+    if not isinstance(raw_miners, list):
+        return out
+    for m in raw_miners[:8]:
+        if not isinstance(m, dict):
+            continue
+        gr_raw = m.get("gpu_rates")
+        gr = [_safe_num(x) for x in gr_raw[:32]] if isinstance(gr_raw, list) else []
+        ent = {
+            "type": _clean_text(m.get("type"), maxlen=32),
+            "alive": bool(m.get("alive")),
+            "ths": _safe_num(m.get("ths")),
+            "accepted": max(0, _safe_int(m.get("accepted"))),
+            "rejected": max(0, _safe_int(m.get("rejected"))),
+            "uptime": max(0, _safe_int(m.get("uptime"))) if m.get("uptime") is not None else None,
+            "algo": _clean_text(m.get("algo"), maxlen=48),
+            "pool": _clean_text(m.get("pool"), maxlen=160),
+            "gpu_rates": gr,
+        }
+        if m.get("error"):
+            ent["error"] = _clean_text(m.get("error"), maxlen=240, strip_angles=False)
+        out.append(ent)
+    return out
+
+
 def handle_report(payload, client_ip=""):
     name = str(payload.get("name") or "").strip()
     token = str(payload.get("token") or "").strip()
     if not name or not token:
         return {"ok": False, "error": "缺少 name/token"}
+    if len(name) > 64 or any(ch in name for ch in '<>"\'\\') or any(ord(ch) < 32 for ch in name):
+        return {"ok": False, "error": "矿机名包含非法字符"}
     c = db()
     row = c.execute("SELECT token, game_mode FROM rigs WHERE name=?", (name,)).fetchone()
     # display_name：中控里的展示名（可改）。rig_name/name 是机器身份，不可变。
     # 客户端改显示名后随 report 同步；这里只更新展示名，绝不动 name。
-    disp = str(payload.get("display_name") or "").strip()
-    if disp and len(disp) > 64:
-        disp = disp[:64]
+    disp = _clean_text(payload.get("display_name"), maxlen=64)
     if row is None:
         _gate = new_rig_gate(name, payload, client_ip)
         if _gate:
@@ -2461,7 +2540,7 @@ def handle_report(payload, client_ip=""):
         c.execute("INSERT INTO rigs(name,token,first_seen,last_seen,status,wallet,display_name) "
                   "VALUES(?,?,?,?,?,?,?)",
                   (name, token, time.time(), time.time(), "online",
-                   str(payload.get("wallet") or "").strip(), disp or name))
+                   _clean_text(payload.get("wallet"), maxlen=128), disp or name))
         c.commit()
         add_alert(name, "info", "rig_new", "新矿机接入：%s" % name)
         print("[rig] 新矿机注册：%s" % name)
@@ -2480,8 +2559,8 @@ def handle_report(payload, client_ip=""):
     # 它把「停止」也算进 game_mode，所以这里只存不算。
     rs = 1 if payload.get("remote_stop") else 0
 
-    gpus = payload.get("gpus") or []
-    miners = payload.get("miners") or []
+    gpus = _sanitize_gpus(payload.get("gpus") or [])
+    miners = _sanitize_miners(payload.get("miners") or [])
     ths = 0.0
     accepted = rejected = 0
     uptime = None
@@ -2503,6 +2582,13 @@ def handle_report(payload, client_ip=""):
         income = round(ths * avg * rate_cny(), 2)
     ref = rate_meta_for(model)  # 参考信息：该卡在 vminers 榜上的对应条目
 
+    raw_conflicts = payload.get("conflicts")
+    conflicts = [_clean_text(x, maxlen=80) for x in raw_conflicts[:16]] if isinstance(raw_conflicts, list) else []
+    wallet_clean = _clean_text(payload.get("wallet"), maxlen=128)
+    cver_clean = _clean_text(payload.get("client_version"), maxlen=32)
+    pool_clean = _clean_text(payload.get("pool_url"), maxlen=160)
+    gproc_clean = _clean_text(payload.get("game_proc"), maxlen=64) if payload.get("game_proc") else None
+
     snap = {
         "gpus": gpus, "miners": miners,
         "ths": round(ths, 2), "power": round(power, 1),
@@ -2512,14 +2598,14 @@ def handle_report(payload, client_ip=""):
         "income_usdt_day": round(ths * avg, 2) if avg else None,
         "income_ref_model": (ref or {}).get("ref_model"),
         "income_ref_ths": (ref or {}).get("ths"),
-        "hostname": payload.get("hostname") or "",
-        "wallet": str(payload.get("wallet") or "").strip(),
-        "client_version": payload.get("client_version") or "",
-        "game_proc": payload.get("game_proc") or None,
-        "kernel": payload.get("kernel") or "",
-        "kernel_ver": payload.get("kernel_ver") or "",
-        "pool_url": payload.get("pool_url") or "",
-        "conflicts": payload.get("conflicts") or [],
+        "hostname": _clean_text(payload.get("hostname"), maxlen=64),
+        "wallet": wallet_clean,
+        "client_version": cver_clean,
+        "game_proc": gproc_clean,
+        "kernel": _clean_text(payload.get("kernel"), maxlen=48),
+        "kernel_ver": _clean_text(payload.get("kernel_ver"), maxlen=32),
+        "pool_url": pool_clean,
+        "conflicts": [x for x in conflicts if x],
     }
     with _db_lock:
         c.execute(
@@ -2530,11 +2616,9 @@ def handle_report(payload, client_ip=""):
             "display_name=CASE WHEN ?<>'' THEN ? ELSE display_name END, "
             "last_ip=CASE WHEN ?<>'' THEN ? ELSE last_ip END WHERE name=?",
             (time.time(), json.dumps(snap, ensure_ascii=False), gm, rs,
-             str(payload.get("wallet") or "").strip(), str(payload.get("wallet") or "").strip(),
-             str(payload.get("client_version") or "").strip(),
-             str(payload.get("client_version") or "").strip(),
-             str(payload.get("pool_url") or "").strip(),
-             str(payload.get("pool_url") or "").strip(),
+             wallet_clean, wallet_clean,
+             cver_clean, cver_clean,
+             pool_clean, pool_clean,
              disp, disp, client_ip or "", client_ip or "", name))
         c.execute(
             "INSERT INTO samples(rig,ts,ths,power,temp,fan,accepted,rejected,uptime,pool) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -2546,10 +2630,9 @@ def handle_report(payload, client_ip=""):
 
     # 游戏模式进出告警（info 级，退出自动消除）
     if gm and not old_gm:
-        gproc = payload.get("game_proc")
         add_alert(name, "info", "gamemode",
-                  "🎮 游戏模式：检测到游戏进程 %s，已暂停挖矿让出显卡" % gproc
-                  if gproc else "🎮 游戏模式：检测到游戏进程，已暂停挖矿让出显卡")
+                  "🎮 游戏模式：检测到游戏进程 %s，已暂停挖矿让出显卡" % gproc_clean
+                  if gproc_clean else "🎮 游戏模式：检测到游戏进程，已暂停挖矿让出显卡")
     elif not gm and old_gm:
         resolve_alert(name, "gamemode")
 
@@ -3587,6 +3670,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "same-origin")
+        if "text/html" in (ctype or "").lower():
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                "connect-src 'self'; font-src 'self' data:; object-src 'none'; "
+                "base-uri 'self'; frame-ancestors 'self'",
+            )
         cors = self._cors_origin()
         if cors:
             self.send_header("Access-Control-Allow-Origin", cors)
@@ -3685,7 +3779,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _client_ip(self):
         try:
-            return self.client_address[0] if self.client_address else ""
+            peer = self.client_address[0] if self.client_address else ""
+            # 仅信任本机反代（https_server.py / port80_router.py / docker bridge）传来的真实客户端 IP
+            if peer in ("127.0.0.1", "::1") or peer.startswith("172.17.") or peer.startswith("172.18."):
+                xri = (self.headers.get("X-Real-IP") or "").strip()
+                if xri:
+                    return xri[:64]
+                xff = (self.headers.get("X-Forwarded-For") or "").strip()
+                if xff:
+                    return xff.split(",")[0].strip()[:64]
+            return peer
         except Exception:  # noqa: BLE001
             return ""
 

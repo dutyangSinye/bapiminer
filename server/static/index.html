@@ -1164,6 +1164,9 @@ function num(v, d = 1) {
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+function escJs(s) {
+  return esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r|\n/g, ''));
+}
 function fmtUptime(s) {
   if (!s && s !== 0) return '—';
   s = Math.floor(s);
@@ -2074,7 +2077,7 @@ function rigCard(r) {
   //   再画一条「#0 64°C 53% · 256W」是同一组数字的第二次出现，纯冗余还挤高度。
   //   多卡时才需要逐卡明细（此时四宫格给的是聚合值，看不出是哪张卡热）。
   const gpuChips = gpus.length > 1 ? gpus.map(g =>
-    `<span class="gpu-chip ${g.temp >= 80 ? 'hot' : ''}"><span class="gidx">#${g.index}</span><b>${num(g.temp, 0)}°C</b><span>${num(g.fan, 0)}%</span><span class="gw">${num(g.power, 0)}W</span></span>`
+    `<span class="gpu-chip ${Number(g.temp) >= 80 ? 'hot' : ''}"><span class="gidx">#${esc(g.index)}</span><b>${num(g.temp, 0)}°C</b><span>${num(g.fan, 0)}%</span><span class="gw">${num(g.power, 0)}W</span></span>`
   ).join('') : '';
   const conflicts = s.conflicts || [];
   const conflictTag = conflicts.length
@@ -2091,6 +2094,7 @@ function rigCard(r) {
   const compact = COMPACT_CARDS;
   const expanded = rigCardExpanded(r.name);
   const nm = esc(r.name);
+  const nmJs = escJs(r.name);
   // 归属徽标：形态与矿机名（粗体黑字）明确区分 —— 圆形首字母头像 + 常规字重用户名。
   // 未绑定用虚线空槽 + 中性色（是「待填」而非「故障」），避免满屏未绑定时变成橙色噪音墙。
   // 归属由矿机端首次登录自动产生，管理员不需要（也不能）在这里手工指定。
@@ -2104,6 +2108,7 @@ function rigCard(r) {
         : ''))
     : '';
   const disp = esc(r.display_name || r.name);
+  const dispJs = escJs(r.display_name || r.name);
 
   // 主信息：算力 / 收益 / 钱包 —— 两种模式都常驻
   const icWallet = '<svg class="svg-ic" style="width:12px;height:12px" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>';
@@ -2130,27 +2135,27 @@ function rigCard(r) {
   const icKey = '<svg class="svg-ic" style="width:14px;height:14px" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
   const icCfg = '<svg class="svg-ic" style="width:14px;height:14px" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
   const btnMain = `
-      <button class="btn mini" type="button" onclick="renameRig('${nm}', '${disp}')" title="修改中控显示名称">${icEdit}改名</button>
-      <button class="btn mini ${gm ? 'gm-on' : ''}" type="button" onclick="toggleGM('${nm}', ${gm})"
+      <button class="btn mini" type="button" onclick="renameRig('${nmJs}', '${dispJs}')" title="修改中控显示名称">${icEdit}改名</button>
+      <button class="btn mini ${gm ? 'gm-on' : ''}" type="button" onclick="toggleGM('${nmJs}', ${gm})"
         title="${gm ? '点击恢复挖矿' : '点击进入让卡暂停挖矿'}">${icGame}${gm ? '让卡中' : '模式'}</button>`;
   // 「更多」菜单：次要操作的唯一入口。菜单项带图标 + 文案 + 说明，键盘可达、可 Esc 关闭。
   // 点击项时先关菜单再执行动作：避免菜单关闭时的「归还焦点」与动作的确认框抢焦点。
   const moreMenu = `
       <div class="rig-menu" id="rm-${esc(r.name)}" hidden>
-        <button class="rig-menu-item danger" onclick="closeRigMenu(false);restart('${nm}')"><i>${icRe}</i><b>重启矿机</b><span>立刻重启该机上的挖矿进程</span></button>
-        <button class="rig-menu-item" onclick="closeRigMenu(false);resetToken('${nm}')"><i>${icKey}</i><b>重置客户端密钥</b><span>重装或更换客户端后报 401 时使用</span></button>
-        <button class="rig-menu-item" onclick="closeRigMenu(false);openCfg('${nm}')"><i>${icCfg}</i><b>配置矿池 / 内核</b><span>更换矿池或切换挖矿内核</span></button>
+        <button class="rig-menu-item danger" onclick="closeRigMenu(false);restart('${nmJs}')"><i>${icRe}</i><b>重启矿机</b><span>立刻重启该机上的挖矿进程</span></button>
+        <button class="rig-menu-item" onclick="closeRigMenu(false);resetToken('${nmJs}')"><i>${icKey}</i><b>重置客户端密钥</b><span>重装或更换客户端后报 401 时使用</span></button>
+        <button class="rig-menu-item" onclick="closeRigMenu(false);openCfg('${nmJs}')"><i>${icCfg}</i><b>配置矿池 / 内核</b><span>更换矿池或切换挖矿内核</span></button>
       </div>`;
 
   return `<div class="rig ${on ? '' : 'offline'} ${compact ? 'mini' : ''}">
     <div class="rig-hd">
-      <input type="checkbox" class="sel-cb" ${SEL.has(r.name) ? 'checked' : ''} onclick="event.stopPropagation();selRig('${nm}', this.checked)" title="选中">
+      <input type="checkbox" class="sel-cb" ${SEL.has(r.name) ? 'checked' : ''} onclick="event.stopPropagation();selRig('${nmJs}', this.checked)" title="选中">
       <span class="dot ${on ? 'on' : 'off'}"></span>
       <span class="nm" title="机器标识 ${nm}（不可改）">${disp}</span>
       <div class="rig-acts">${btnMain}
-        ${compact ? `<button class="btn mini rig-fold" data-rig-fold="${nm}" onclick="toggleRigCard('${nm}')"
+        ${compact ? `<button class="btn mini rig-fold" data-rig-fold="${nm}" onclick="toggleRigCard('${nmJs}')"
           title="${expanded ? '收起明细' : '展开明细'}">${expanded ? '▲ 收起' : '▼ 详情'}</button>` : ''}
-        <button class="btn mini ico" onclick="toggleRigMenu('${nm}', event)" title="更多操作"
+        <button class="btn mini ico" onclick="toggleRigMenu('${nmJs}', event)" title="更多操作"
           aria-haspopup="true" aria-expanded="false" aria-label="更多操作">⋯</button>
       </div>
     </div>
@@ -2412,7 +2417,7 @@ function walletGroupUnpaidTag(rs, coin) {
   });
   const tip = `已确认 ${num(sumCf, 4)} · 待成熟 ${num(sumUc, 4)}`
     + (unsupported.length ? ' · 不支持查询的池未计入合计' : '');
-  return `<span class="tag wb" title="${tip}">待付 ${num(sumTot, 4)} ${coin}（${parts.join(' + ')}）</span>`;
+  return `<span class="tag wb" title="${esc(tip)}">待付 ${num(sumTot, 4)} ${coin}（${parts.join(' + ')}）</span>`;
 }
 
 // 矿机列表渲染：普通模式直接铺卡片；勾选「按钱包分组」后按钱包聚合，
@@ -2437,7 +2442,7 @@ function renderRigs(list) {
     const onlineDot = online === rs.length ? 'on' : online ? 'mid' : 'off';
     out.push(`<div class="wgroup-hd"><span class="dot ${onlineDot}"></span>` +
       `<span class="wm" title="${k === '_none' ? '' : esc(k)}">${label}</span>` +
-      (k === '_none' ? '' : `<span class="wtx" onclick="openWalletTx('${esc(k)}')" title="查看该钱包的链上交易">交易明细</span>`) +
+      (k === '_none' ? '' : `<span class="wtx" onclick="openWalletTx('${escJs(k)}')" title="查看该钱包的链上交易">交易明细</span>`) +
       `<span class="sep2"></span>` +
       `<span class="tag">${coin}</span>` +
       `<span class="tag">${rs.length} 台 · ${online} 在线</span>` +
@@ -2695,7 +2700,7 @@ function render() {
         ${pct}
         <span style="flex:1"></span>
         ${pendingRow}
-        ${stale.length ? `<button class="btn mini" onclick="batchKernel('${esc(name)}')">↑ 升级 ${stale.length} 台</button>` : ''}
+        ${stale.length ? `<button class="btn mini" onclick="batchKernel('${escJs(name)}')">↑ 升级 ${stale.length} 台</button>` : ''}
         <button class="btn mini" onclick="batchCmd('update_kernel')">↓ 更新选中矿机</button>
       </div>`;
     }).join('');
@@ -2922,8 +2927,8 @@ async function loadWalletTx(wallet) {
       `<td>${esc(x.pool || x.type_label || '—')}</td>` +
       `<td class="amt ${x.direction === 'in' ? 'in' : ''}">${x.direction === 'in' ? '+' : '-'}${num(x.amount || x.sent, 4)} PRL</td>` +
       `<td>${cny}</td>` +
-      `<td>${x.block_height || '—'}</td>` +
-      `<td class="txid"><a href="https://prlscan.com/tx/${txid}" target="_blank" rel="noopener">${txid.slice(0, 10)}…</a></td></tr>`;
+      `<td>${esc(x.block_height || '—')}</td>` +
+      `<td class="txid"><a href="https://prlscan.com/tx/${encodeURIComponent(x.txid || '')}" target="_blank" rel="noopener">${txid.slice(0, 10)}…</a></td></tr>`;
   }).join('');
   body.innerHTML = `<div style="max-height:60vh;overflow:auto">
     <table class="txtab"><thead><tr><th>时间</th><th>来源</th><th>金额</th><th>折合</th><th>区块</th><th>交易</th></tr></thead>
