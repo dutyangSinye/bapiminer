@@ -115,7 +115,7 @@ def server_suite():
         check("pools node urls", "stratum+tcp://prl-hk.kryptex.network:7048" in urls, urls[:2])
         check("pools region_tag", kx["nodes"][0].get("region_tag") == "中国港澳台",
               kx["nodes"][0])
-        check("pools custom", pools.get("custom", {}).get("id") == "custom")
+        check("pools custom disabled", pools.get("allow_custom") is False and "custom" not in pools, pools)
         st, e = req(base, "GET", "/api/pools")
         check("pools need admin", st == 401, st)
 
@@ -149,6 +149,9 @@ def server_suite():
         st, r = req(base, "POST", "/api/command", headers=AH,
                     body={"rig": RIG, "cmd": "set_pool", "arg": {"pool_url": "prl-hk:7048"}})
         check("cmd set_pool bad url", st == 400 and r.get("ok") is False, (st, r))
+        st, r = req(base, "POST", "/api/command", headers=AH,
+                    body={"rig": RIG, "cmd": "set_pool", "arg": {"pool_url": "stratum+tcp://83.171.227.54:3333"}})
+        check("cmd set_pool custom blocked", st == 400 and r.get("ok") is False and "自定义矿池" in str(r), (st, r))
         st, r = req(base, "POST", "/api/command", headers=AH,
                     body={"rig": RIG, "cmd": "set_pool", "arg": {}})
         check("cmd set_pool missing arg", st == 400, (st, r))
@@ -243,6 +246,13 @@ def client_suite():
         check("set_pool idempotent no persist", len(eng._persisted) == 1, len(eng._persisted))
         ok, note = eng._handle_cmd("set_pool", {"pool_url": "1.2.3.4:7048"})
         check("set_pool bad url", ok is False and "stratum" in note, note)
+        ok, note = eng._handle_cmd("set_pool", {"pool_url": "stratum+tcp://83.171.227.54:3333"})
+        check("set_pool custom blocked", ok is False and "自定义矿池" in note and eng.cfg["pool_url"] == POOL_B, note)
+        try:
+            mc.build_cmd("SRBMiner-MULTI", kdir, "PRL (Pearl)", "stratum+tcp://83.171.227.54:3333", "prl1test", "rig1")
+            check("build_cmd custom blocked", False, "should raise")
+        except ValueError as e:
+            check("build_cmd custom blocked", "自定义矿池" in str(e), str(e))
         ok, note = eng._handle_cmd("set_pool", {})
         check("set_pool missing", ok is False, note)
         ok, note = eng._handle_cmd("set_pool", None)

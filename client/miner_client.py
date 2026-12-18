@@ -120,7 +120,7 @@ def save_config(cfg):
         return False
 
 # 发版时与 BaPiMiner.spec 的 version 一起改：中控端也用 data/client_release.json 里的同值
-CLIENT_VERSION = "1.13.0.22"
+CLIENT_VERSION = "1.13.0.23"
 EXE_PATH = sys.executable if getattr(sys, "frozen", False) else ""
 
 # ---------------------------------------------------------------- 升级链路信任根
@@ -507,7 +507,7 @@ _POOL_URL_RE = re.compile(r"^stratum\+(tcp|ssl)://[A-Za-z0-9._\-]+:\d{1,5}$")
 
 
 def valid_pool_url(u):
-    """stratum 地址格式校验（中控 set_pool 命令与本地自定义矿池共用同一规则）。"""
+    """stratum 地址格式校验。"""
     u = (u or "").strip()
     if not _POOL_URL_RE.match(u):
         return False
@@ -515,6 +515,21 @@ def valid_pool_url(u):
         return 0 < int(u.rsplit(":", 1)[1]) <= 65535
     except ValueError:
         return False
+
+
+def allowed_pool_urls():
+    """内置官方矿池节点白名单（已关闭自定义矿池）。"""
+    return frozenset(
+        node_url(n).lower()
+        for b in POOL_BRANDS
+        for n in b["nodes"]
+    )
+
+
+def is_official_pool_url(u):
+    """仅当地址严格命中内置官方矿池节点时返回 True。"""
+    u = (u or "").strip().lower()
+    return bool(u) and u in allowed_pool_urls()
 
 
 def probe_node(host, port, timeout=3.5, tries=2):
@@ -1478,6 +1493,8 @@ def build_cmd(kernel, kernel_dir, algo_label, pool_url, wallet, worker):
         raise ValueError("未知算法: %s" % algo_label)
     if not pool_url:
         raise ValueError("请填写矿池地址")
+    if not is_official_pool_url(pool_url):
+        raise ValueError("已关闭自定义矿池，仅允许内置官方矿池节点，请在配置中重新选择")
     if not wallet:
         raise ValueError("请填写钱包地址")
     w = (wallet or "").strip()
@@ -2731,12 +2748,15 @@ class MiningEngine:
                     target=lambda: (time.sleep(3), os._exit(0)), daemon=True).start()
             return ok, note
         if cmd == "set_pool":
-            # 更换矿池：加锁先停旧矿工（含进程树）→ 落盘配置，引擎主循环按新配置单内核重启
+            # 更换矿池：已关闭自定义矿池，仅允许内置官方节点；加锁停旧矿工后落盘重启
             url = str(arg.get("pool_url") or "").strip()
             if not valid_pool_url(url):
                 return False, "矿池地址格式应为 stratum+tcp://主机:端口"
+            if not is_official_pool_url(url):
+                return False, "已关闭自定义矿池，仅允许内置官方矿池节点"
+            url = url.lower()
             with self._proc_lock:
-                if url == (self.cfg.get("pool_url") or "").strip():
+                if url == (self.cfg.get("pool_url") or "").strip().lower():
                     return True, "矿池未变化（%s）" % pool_display(url)
                 old = pool_display(self.cfg.get("pool_url") or "")
                 if not self._kill():
@@ -3772,13 +3792,12 @@ def run_gui():
             KERNELS[key]["label"],
             "，停止再开始挖矿后生效" if is_mining() else ""))
 
-    # ---------------- 矿池品牌 / 节点（中国直连优先） ----------------
+    # ---------------- 矿池品牌 / 节点（中国直连优先，已关闭自定义矿池） ----------------
     brand_choices = [("%s  %s" % (b["name"], b["fee"]), b["id"]) for b in POOL_BRANDS]
-    brand_choices.append((CUSTOM_POOL["name"], CUSTOM_POOL_ID))
 
     def brand_id_of_url(url):
         b, _n = brand_of_url(url)
-        return b["id"] if b else CUSTOM_POOL_ID
+        return b["id"] if b else POOL_BRANDS[0]["id"]
 
     def shown_text(n):
         u = node_url(n)
@@ -3786,24 +3805,22 @@ def run_gui():
 
     def pool_payload(hint=None, hint_kind="mut", speed_disabled=False, speed_label="测速"):
         bid = S["brand"]
-        custom = bid == CUSTOM_POOL_ID
         return {"t": "pool",
                 "brands": [{"id": b_, "name": lbl} for lbl, b_ in brand_choices],
                 "brand": bid,
                 "nodes": [{"url": node_url(n), "label": shown_text(n)} for n in S["nodes"]],
                 "node": S["fields"]["pool_url"],
-                "custom_visible": custom,
-                "custom_value": S["fields"]["pool_url"],
+                "custom_visible": False,
+                "custom_value": "",
                 "hint": hint or "", "hint_kind": hint_kind,
-                "speed_disabled": speed_disabled or custom,
+                "speed_disabled": speed_disabled or (not S["nodes"]),
                 "speed_label": speed_label}
 
     def refresh_node_list(keep_url=None):
         bid = S["brand"]
-        if bid == CUSTOM_POOL_ID:
-            S["nodes"], S["shown"] = [], []
-            push(pool_payload(hint="自定义：填写 stratum+tcp://主机:端口"))
-            return
+        if not any(b["id"] == bid for b in POOL_BRANDS):
+            bid = POOL_BRANDS[0]["id"]
+            S["brand"] = bid
         nodes, tier = pool_candidates(bid)
         S["nodes"] = nodes
         S["shown"] = [shown_text(n) for n in nodes]
@@ -3813,7 +3830,7 @@ def run_gui():
             S["fields"]["pool_url"] = target
         b = pool_brand(bid)
         hidden = len(b["nodes"]) - len(nodes) if b else 0
-        hint = TIER_HINT[tier] + ("；已隐藏 %d 个海外节点" % hidden if hidden else "")
+        hint = TIER_HINT[tier] + ("；已隐藏 %d 个海外节点" % hidden if hidden else "") + " · 已关闭自定义矿池"
         push(pool_payload(hint=hint,
                           hint_kind="grn" if tier in (REGION_CN, REGION_HMT) else "amb"))
 
@@ -3822,14 +3839,12 @@ def run_gui():
             return
         S["brand"] = bid
         refresh_node_list()
-        if bid != CUSTOM_POOL_ID and S["nodes"]:
+        if S["nodes"]:
             append_log("矿池切换为 %s，节点 %s（保存后重新开始挖矿生效）" % (
                 [lbl for lbl, b in brand_choices if b == bid][0],
                 shown_text(S["nodes"][0])))
 
     def api_pick_node(url):
-        if S["brand"] == CUSTOM_POOL_ID:
-            return
         for n in S["nodes"]:
             if node_url(n) == url:
                 S["fields"]["pool_url"] = url
@@ -3838,7 +3853,7 @@ def run_gui():
 
     def do_speedtest():
         nodes = list(S["nodes"])
-        if not nodes or S["brand"] == CUSTOM_POOL_ID:
+        if not nodes:
             return
         push(pool_payload(speed_disabled=True, speed_label="测速中…"))
 
@@ -4017,6 +4032,10 @@ def run_gui():
 
     def save_cfg(quiet=False):
         new_cfg = current_cfg()
+        if not is_official_pool_url(new_cfg["pool_url"]):
+            new_cfg["pool_url"] = _default_pool_url()
+            S["fields"]["pool_url"] = new_cfg["pool_url"]
+            append_log("⚠ 已关闭自定义矿池，已自动切回官方默认节点：%s" % pool_display(new_cfg["pool_url"]))
         if new_cfg["autostart"] != cfg.get("autostart"):
             err = set_autostart(new_cfg["autostart"])
             if err:
@@ -4101,6 +4120,12 @@ def run_gui():
                           "rig_name": "机器标识"}[key])
             # 把界面值回滚成当前真实值
             push({"t": "field_reset", key: key, val: S["fields"].get(key, "")})
+            return
+        if key == "pool_url":
+            if not is_official_pool_url(val):
+                append_log("⚠ 已关闭自定义矿池，仅允许选择内置官方矿池节点")
+                return
+            S["fields"]["pool_url"] = str(val).strip().lower()
             return
         S["fields"][key] = str(val)
         if key == "games":
@@ -4331,14 +4356,16 @@ def run_gui():
                 S["kernel"] = ev["kernel"]
                 changed.append("内核 %s" % KERNELS[ev["kernel"]]["label"])
                 refresh_kchips()
-            if ev.get("pool_url") and ev["pool_url"] != cfg.get("pool_url"):
-                cfg["pool_url"] = ev["pool_url"]
-                S["fields"]["pool_url"] = ev["pool_url"]
-                changed.append("矿池 %s" % pool_display(ev["pool_url"]))
-                bid = brand_id_of_url(ev["pool_url"])
+            if ev.get("pool_url") and is_official_pool_url(ev["pool_url"]) \
+                    and ev["pool_url"].strip().lower() != (cfg.get("pool_url") or "").strip().lower():
+                nu = ev["pool_url"].strip().lower()
+                cfg["pool_url"] = nu
+                S["fields"]["pool_url"] = nu
+                changed.append("矿池 %s" % pool_display(nu))
+                bid = brand_id_of_url(nu)
                 if bid != S["brand"]:
                     S["brand"] = bid
-                    refresh_node_list(ev["pool_url"])
+                    refresh_node_list(nu)
             if changed:
                 persist_cfg()
                 append_log("✓ 已同步运行配置：%s" % "、".join(changed))
@@ -4564,19 +4591,22 @@ def run_gui():
 
     # ---------------- 开机全量快照（页面加载即拉） ----------------
     def boot_payload():
-        bid = brand_id_of_url(S["fields"]["pool_url"])
+        raw_pool = S["fields"]["pool_url"]
+        bad_pool = not is_official_pool_url(raw_pool)
+        bid = brand_id_of_url(raw_pool)
         S["brand"] = bid
-        nodes, tier = ([], None)
-        if bid != CUSTOM_POOL_ID:
-            nodes, tier = pool_candidates(bid)
+        nodes, tier = pool_candidates(bid)
         S["nodes"] = nodes
         S["shown"] = [shown_text(n) for n in nodes]
         b = pool_brand(bid)
         hidden = len(b["nodes"]) - len(nodes) if b else 0
-        if bid == CUSTOM_POOL_ID:
-            hint, hkind = "自定义：填写 stratum+tcp://主机:端口", "mut"
+        if bad_pool and nodes:
+            S["fields"]["pool_url"] = node_url(nodes[0])
+            hint = "⚠ 已关闭自定义矿池（原地址 %s 非官方节点），已切换为 %s，请保存后重启挖矿" % (
+                raw_pool or "空", pool_display(S["fields"]["pool_url"]))
+            hkind = "amb"
         else:
-            hint = TIER_HINT[tier] + ("；已隐藏 %d 个海外节点" % hidden if hidden else "")
+            hint = TIER_HINT[tier] + ("；已隐藏 %d 个海外节点" % hidden if hidden else "") + " · 已关闭自定义矿池"
             hkind = "grn" if tier in (REGION_CN, REGION_HMT) else "amb"
         running = is_mining()
         # 重开窗口时新页面拿不到历史推送，实时指标必须由快照直接带上
@@ -4603,8 +4633,8 @@ def run_gui():
                      "nodes": [{"url": node_url(n), "label": shown_text(n)}
                                for n in nodes],
                      "node": S["fields"]["pool_url"],
-                     "custom_visible": bid == CUSTOM_POOL_ID,
-                     "custom_value": S["fields"]["pool_url"],
+                     "custom_visible": False,
+                     "custom_value": "",
                      "hint": hint, "hint_kind": hkind,
                      "speed_disabled": False, "speed_label": "测速"},
             "kernel_rows": kernel_rows_payload(),

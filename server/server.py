@@ -2993,8 +2993,7 @@ KERNEL_KEYS = ("SRBMiner-MULTI", "BzMiner", "WildRig")
 
 # ---------------------------------------------------------------- 矿池目录
 # 与矿机端 miner_client.py 的 POOL_BRANDS 保持一致（改一边必须同步另一边）：
-# 矿机端本地界面用自己那份，中控看板用这份。二者允许短暂不一致——
-# set_pool 只校验 URL 格式，客户端接受任意合法 stratum 地址。
+# 已关闭自定义矿池，仅允许选择 POOL_BRANDS 中内置的官方节点。
 # region 分级口径见 miner_client.py：cn 大陆 / hmt 港澳台 / abroad 海外。
 POOL_BRANDS = [
     {
@@ -3103,7 +3102,7 @@ POOL_BALANCE_API = {
 
 
 def valid_pool_url(u):
-    """stratum 地址格式校验（自定义矿池也走同一规则）。"""
+    """stratum 地址格式校验。"""
     u = (u or "").strip()
     if not _POOL_URL_RE.match(u):
         return False
@@ -3113,8 +3112,23 @@ def valid_pool_url(u):
         return False
 
 
+def allowed_pool_urls():
+    """内置官方矿池节点白名单（已关闭自定义矿池）。"""
+    return frozenset(
+        pool_node_url(n).lower()
+        for b in POOL_BRANDS
+        for n in b["nodes"]
+    )
+
+
+def is_official_pool_url(u):
+    """仅当地址严格命中内置官方矿池节点时返回 True。"""
+    u = (u or "").strip().lower()
+    return bool(u) and u in allowed_pool_urls()
+
+
 def pool_catalog_payload():
-    """看板「更换矿池」用的目录：品牌 + 节点（带 url 与区域标注）。"""
+    """看板「更换矿池」用的目录：品牌 + 节点（带 url 与区域标注），已禁用自定义矿池。"""
     brands = []
     for b in POOL_BRANDS:
         brands.append({
@@ -3124,8 +3138,7 @@ def pool_catalog_payload():
                       for n in b["nodes"]],
         })
     return {"ok": True, "brands": brands,
-            "custom": {"id": "custom", "name": "自定义矿池…",
-                       "hint": "手动填写 stratum+tcp://主机:端口"},
+            "allow_custom": False,
             "region_tag": POOL_REGION_TAG}
 # 下载镜像（逐个尝试，空串=直连）
 GH_MIRRORS = ["", "https://ghfast.top/", "https://gh-proxy.com/"]
@@ -4568,9 +4581,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False,
                                        "error": "中控地址必须以 http:// 或 https:// 开头"}, 400)
             elif cmd == "set_pool":
-                if not valid_pool_url(str(arg.get("pool_url") or "")):
+                purl = str(arg.get("pool_url") or "").strip()
+                if not valid_pool_url(purl):
                     return self._json({"ok": False,
                                        "error": "矿池地址格式应为 stratum+tcp://主机:端口"}, 400)
+                if not is_official_pool_url(purl):
+                    return self._json({"ok": False,
+                                       "error": "已关闭自定义矿池，仅允许选择内置官方矿池节点"}, 400)
+                arg = {"pool_url": purl.lower()}
             elif cmd == "set_kernel":
                 if str(arg.get("kernel") or "") not in KERNEL_KEYS:
                     return self._json({"ok": False, "error": "内核必须是 %s 之一"

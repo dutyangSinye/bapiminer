@@ -1086,9 +1086,6 @@ footer .notes-body{text-align:left;padding:0 4px}
           <select id="cfgBrand" onchange="cfgBrandChange()"></select>
           <select id="cfgNode" onchange="cfgNodeChange()"></select>
         </div>
-        <div class="cfg-row" id="cfgCustomRow" style="display:none">
-          <input id="cfgCustomUrl" placeholder="stratum+tcp://主机:端口" oninput="cfgCustomInput()">
-        </div>
         <div class="cfg-note" id="cfgPoolNote"></div>
       </div>
       <div class="cfg-sec">
@@ -3150,34 +3147,33 @@ function openCfgBatch() {
 function closeCfg() { $("cfgMask").style.display = "none"; }
 
 function cfgFillBrands(bid, curUrl) {
+  const brands = S.pools.brands || [];
   const sel = $("cfgBrand");
-  sel.innerHTML = (S.pools.brands || []).map(b =>
-    `<option value="${b.id}">${esc(b.name)}（${esc(b.fee)}）</option>`).join("")
-    + `<option value="custom">${esc(S.pools.custom.name)}</option>`;
-  CFG.brand = bid;
-  sel.value = bid;
-  cfgFillNodes(bid, curUrl);
+  sel.innerHTML = brands.map(b =>
+    `<option value="${esc(b.id)}">${esc(b.name)}（${esc(b.fee)}）</option>`).join("");
+  const validBid = brands.some(b => b.id === bid) ? bid : (brands[0] ? brands[0].id : "");
+  CFG.brand = validBid;
+  sel.value = validBid;
+  cfgFillNodes(validBid, curUrl);
 }
 
 function cfgFillNodes(bid, curUrl) {
-  const b = (S.pools.brands || []).find(x => x.id === bid);
+  const brands = S.pools.brands || [];
+  const b = brands.find(x => x.id === bid) || brands[0];
   const sel = $("cfgNode");
-  if (!b) {  // 自定义矿池：手填地址
-    $("cfgCustomRow").style.display = "flex";
-    sel.style.display = "none";
-    $("cfgCustomUrl").value = curUrl || "";
-    CFG.node = curUrl || "";
-    $("cfgPoolNote").textContent = S.pools.custom.hint + "；端口以矿池官网为准（如 Kryptex 7048、K1Pool 3360）。";
+  if (!b) {
+    sel.innerHTML = "";
+    CFG.node = "";
+    $("cfgPoolNote").textContent = "暂无可用官方矿池节点。";
     return;
   }
-  $("cfgCustomRow").style.display = "none";
   sel.style.display = "";
   sel.innerHTML = (b.nodes || []).map(n =>
     `<option value="${esc(n.url)}">${esc(n.label)} · ${esc(n.region_tag)} · ${esc(n.geo)}</option>`).join("");
   const has = (b.nodes || []).some(n => n.url === curUrl);
   CFG.node = has ? curUrl : (b.nodes[0] ? b.nodes[0].url : "");
   sel.value = CFG.node;
-  $("cfgPoolNote").textContent = (b.note || "") + (b.fee ? ` · 费率 ${b.fee}` : "");
+  $("cfgPoolNote").textContent = (b.note || "") + (b.fee ? ` · 费率 ${b.fee}` : "") + " · 仅限内置官方节点";
 }
 
 function cfgBrandChange() {
@@ -3185,7 +3181,6 @@ function cfgBrandChange() {
   cfgFillNodes(CFG.brand, "");
 }
 function cfgNodeChange() { CFG.node = $("cfgNode").value; }
-function cfgCustomInput() { CFG.node = $("cfgCustomUrl").value.trim(); }
 
 function cfgFillKernels(curKernel) {
   const cat = (S.kernels && S.kernels.catalog) || {};
@@ -3216,10 +3211,13 @@ function cfgPickKernel(k) {
 }
 
 async function submitCfg() {
-  const poolUrl = (CFG.brand === "custom" ? $("cfgCustomUrl").value.trim() : CFG.node);
-  if (!poolUrl) { alert("请先选择或填写矿池地址。"); return; }
-  if (!/^stratum\+(tcp|ssl):\/\/[A-Za-z0-9._\-]+:\d{1,5}$/.test(poolUrl)) {
-    alert("矿池地址格式应为 stratum+tcp://主机:端口"); return;
+  const poolUrl = (CFG.node || "").trim();
+  if (!poolUrl) { alert("请先选择内置官方矿池节点。"); return; }
+  const officialUrls = new Set(
+    ((S.pools && S.pools.brands) || []).flatMap(b => (b.nodes || []).map(n => String(n.url || "").toLowerCase()))
+  );
+  if (!officialUrls.has(poolUrl.toLowerCase())) {
+    alert("已关闭自定义矿池，仅允许选择内置官方矿池节点。"); return;
   }
   const kernel = CFG.kernel;
   const targets = CFG.rigs;

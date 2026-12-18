@@ -185,10 +185,7 @@ function renderPool(o) {
   ns.disabled = !o.nodes.length;
   $("btnSpeed").disabled = !!o.speed_disabled;
   $("btnSpeed").textContent = o.speed_label || "测速";
-  $("nodeRow").style.display = o.custom_visible ? "none" : "flex";
-  var cp = $("customPool");
-  cp.style.display = o.custom_visible ? "block" : "none";
-  if (o.custom_visible && document.activeElement !== cp) cp.value = o.custom_value || "";
+  $("nodeRow").style.display = "flex";
   var h = $("poolHint");
   h.textContent = o.hint || ""; h.className = "hint " + (o.hint_kind || "");
 }
@@ -273,7 +270,6 @@ function bindStatic() {
   bindField("games", "games");
   bindField("worker", "worker");
   bindField("kernel_dir", "kernel_dir");
-  bindField("customPool", "pool_url");
   bindField("display_name", "display_name");
   /* D7：中控地址 / 接入口令 / 机器标识 —— 只读，禁止写入。
      这三项决定矿机连到哪台中控、以什么身份上报，改了就能被指向假中控或冒充他人机器。 */
@@ -389,7 +385,8 @@ function renderAcct() {
 
 function renderFields() {
   for (var k in S.fields) {
-    var el = $(k === "pool_url" ? "customPool" : k);
+    if (k === "pool_url") continue;
+    var el = $(k);
     if (el && document.activeElement !== el) el.value = S.fields[k];
   }
 }
