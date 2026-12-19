@@ -44,6 +44,8 @@ import server as S  # noqa: E402
 S.DATA_DIR = _tmp
 S.DB_FILE = os.path.join(_tmp, "test.db")
 S.CONFIG_FILE = os.path.join(_tmp, "config.json")
+with open(S.CONFIG_FILE, "w", encoding="utf-8") as _f:
+    json.dump({"require_captcha": False}, _f)
 # ★ 隔离断言：绝不能连到真实生产库
 assert os.path.abspath(S.DB_FILE).startswith(os.path.abspath(_tmp)), \
     "测试未隔离！DB_FILE=%s" % S.DB_FILE

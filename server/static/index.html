@@ -745,6 +745,11 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .tabs .btn.on{background:var(--brand-soft);border-color:var(--brand);color:var(--brand-ink);font-weight:650}
 #authMsg{color:var(--muted);font-size:12px;min-height:16px}
 #authMsg:empty{display:none}
+.captcha-row{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+.card .captcha-row input{flex:1 1 auto;width:auto;min-width:0;margin-bottom:0;text-transform:uppercase;letter-spacing:.12em;font-family:ui-monospace,Consolas,monospace}
+.captcha-img{width:130px;height:40px;flex:none;border:1px solid var(--line);border-radius:10px;cursor:pointer;background:#e8edf3;object-fit:fill;display:block}
+.captcha-refresh{flex:none;height:40px;width:40px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:16px;border-radius:10px}
+@media(max-width:430px){.captcha-img{width:116px;height:38px}.captcha-refresh{height:38px;width:38px}}
 .card details summary{user-select:none}
 /* 弹窗（自助修改密码） */
 .modal{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
@@ -909,6 +914,12 @@ footer .notes-body{text-align:left;padding:0 4px}
     <input id="passInput" type="password" placeholder="密码（至少 6 位）" autocomplete="current-password">
     <input id="pass2Input" type="password" placeholder="确认密码" autocomplete="new-password"
            style="display:none">
+    <div id="authCaptchaWrap" class="captcha-row">
+      <input id="authCaptchaInput" type="text" maxlength="5" placeholder="图形验证码"
+             autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="图形验证码">
+      <img id="authCaptchaImg" class="captcha-img" alt="图形验证码" title="点击刷新验证码" onclick="loadCaptcha('auth')">
+      <button class="btn mini captcha-refresh" type="button" onclick="loadCaptcha('auth')" title="换一张验证码" aria-label="换一张验证码">↻</button>
+    </div>
     <button class="btn primary" style="width:100%" id="authGo" onclick="doAuth()">登录</button>
     <div id="authMsg" class="hint" style="margin-top:10px"></div>
     <details style="margin-top:14px">
@@ -924,6 +935,12 @@ footer .notes-body{text-align:left;padding:0 4px}
     <input id="pwdOld" type="password" placeholder="当前（初始）密码" autocomplete="current-password">
     <input id="pwdNew" type="password" placeholder="新密码（至少 6 位）" autocomplete="new-password">
     <input id="pwdNew2" type="password" placeholder="确认新密码" autocomplete="new-password">
+    <div id="pwdCaptchaWrap" class="captcha-row">
+      <input id="pwdCaptchaInput" type="text" maxlength="5" placeholder="图形验证码"
+             autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="图形验证码">
+      <img id="pwdCaptchaImg" class="captcha-img" alt="图形验证码" title="点击刷新验证码" onclick="loadCaptcha('pwd')">
+      <button class="btn mini captcha-refresh" type="button" onclick="loadCaptcha('pwd')" title="换一张验证码" aria-label="换一张验证码">↻</button>
+    </div>
     <button class="btn primary" style="width:100%" id="pwdGo" onclick="submitPwdChange()">设置新密码并进入</button>
     <div id="pwdMsg" class="hint" style="margin-top:10px"></div>
   </div>
@@ -1295,6 +1312,7 @@ function showAuth() {
   // 清空上一个账号渲染出来的数据 —— 共享浏览器场景下，
   // 下一个账号登录前不该在 DOM 里看到别人的矿机/钱包/收益。
   clearRenderedData();
+  loadCaptcha('auth');
 }
 
 /* 清空所有已渲染的敏感数据（退出登录 / 401 时调用） */
@@ -1329,8 +1347,35 @@ function clearRenderedData() {
   const fon = $('fOnline'); if (fon) fon.checked = false;
 }
 
-/* ---------- 登录 / 注册 ---------- */
+/* ---------- 登录 / 注册 & 图形验证码 ---------- */
 let _authMode = 'login';
+const _captchaIds = { auth: '', pwd: '' };
+const _captchaSeq = { auth: 0, pwd: 0 };
+
+async function loadCaptcha(prefix) {
+  const img = $(prefix + 'CaptchaImg');
+  const inp = $(prefix + 'CaptchaInput');
+  const msg = $(prefix === 'pwd' ? 'pwdMsg' : 'authMsg');
+  if (!img) return;
+  const seq = ++_captchaSeq[prefix];
+  _captchaIds[prefix] = '';
+  if (inp) inp.value = '';
+  try {
+    const r = await fetch('/api/auth/captcha', { cache: 'no-store' });
+    const d = await r.json();
+    if (seq !== _captchaSeq[prefix]) return;
+    if (!d.ok || !d.image || !d.captcha_id) {
+      if (msg) msg.textContent = d.error || '验证码加载失败，请点刷新重试';
+      return;
+    }
+    _captchaIds[prefix] = d.captcha_id;
+    img.src = d.image;
+  } catch (e) {
+    if (seq !== _captchaSeq[prefix]) return;
+    if (msg) msg.textContent = '验证码加载失败，请点刷新重试';
+  }
+}
+
 function switchAuth(mode) {
   _authMode = mode;
   const reg = mode === 'reg';
@@ -1340,23 +1385,42 @@ function switchAuth(mode) {
   $('pass2Input').style.display = reg ? 'block' : 'none';
   $('passInput').setAttribute('autocomplete', reg ? 'new-password' : 'current-password');
   $('authMsg').textContent = '';
+  if (!_captchaIds.auth) loadCaptcha('auth');
 }
 
 async function doAuth() {
   const u = $('userInput').value.trim();
   const p = $('passInput').value;
+  const capInp = $('authCaptchaInput');
+  const capCode = capInp ? capInp.value.trim() : '';
   const msg = $('authMsg');
   if (!u || !p) { msg.textContent = '请填写用户名和密码'; return; }
   if (_authMode === 'reg') {
     if (p !== $('pass2Input').value) { msg.textContent = '两次输入的密码不一致'; return; }
     if (p.length < 6) { msg.textContent = '密码至少 6 位'; return; }
   }
+  if (!capCode) {
+    msg.textContent = '请输入图形验证码';
+    if (!_captchaIds.auth) loadCaptcha('auth');
+    if (capInp) capInp.focus();
+    return;
+  }
+  if (!_captchaIds.auth) {
+    msg.textContent = '验证码已失效，正在刷新…';
+    await loadCaptcha('auth');
+    if (capInp) capInp.focus();
+    return;
+  }
   msg.textContent = '处理中…';
   const path = _authMode === 'reg' ? '/api/auth/register' : '/api/auth/login';
   const reqOpts = {
     method: 'POST', cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: u, password: p })
+    body: JSON.stringify({
+      username: u, password: p,
+      captcha_id: _captchaIds.auth,
+      captcha_code: capCode
+    })
   };
   try {
     // 浏览器/WebView 复用已过期的 HTTP/1.1 keep-alive 连接发 POST 时偶发 Failed to fetch，
@@ -1373,7 +1437,14 @@ async function doAuth() {
       }
     }
     const d = await r.json();
-    if (!d.ok) { msg.textContent = d.error || '操作失败'; return; }
+    if (!d.ok) {
+      msg.textContent = d.error || '操作失败';
+      loadCaptcha('auth');
+      if (capInp) capInp.focus();
+      return;
+    }
+    _captchaIds.auth = '';
+    if (capInp) capInp.value = '';
     // ★ 首次登录必须先改密（部署预置的初始密码不得长期使用）
     if (d.need_password_change) {
       _pendingPwdUser = u;
@@ -1384,6 +1455,7 @@ async function doAuth() {
       $('pwdMsg').textContent = '';
       $('authCard').style.display = 'none';
       $('pwdCard').style.display = 'block';
+      loadCaptcha('pwd');
       return;
     }
     userToken = d.token;
@@ -1394,6 +1466,7 @@ async function doAuth() {
     await load();
   } catch (e) {
     msg.textContent = '请求失败：' + e;
+    loadCaptcha('auth');
   }
 }
 
@@ -1403,10 +1476,24 @@ async function submitPwdChange() {
   const oldP = $('pwdOld').value;
   const n1 = $('pwdNew').value;
   const n2 = $('pwdNew2').value;
+  const capInp = $('pwdCaptchaInput');
+  const capCode = capInp ? capInp.value.trim() : '';
   if (!oldP) { msg.textContent = '请输入当前密码'; return; }
   if (!n1) { msg.textContent = '请输入新密码'; return; }
   if (n1.length < 6) { msg.textContent = '新密码至少 6 位'; return; }
   if (n1 !== n2) { msg.textContent = '两次输入的新密码不一致'; return; }
+  if (!capCode) {
+    msg.textContent = '请输入图形验证码';
+    if (!_captchaIds.pwd) loadCaptcha('pwd');
+    if (capInp) capInp.focus();
+    return;
+  }
+  if (!_captchaIds.pwd) {
+    msg.textContent = '验证码已失效，正在刷新…';
+    await loadCaptcha('pwd');
+    if (capInp) capInp.focus();
+    return;
+  }
   msg.textContent = '提交中…';
   try {
     const r = await fetch('/api/auth/change_password', {
@@ -1414,38 +1501,46 @@ async function submitPwdChange() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         username: _pendingPwdUser,
-        old_password: oldP, new_password: n1
+        old_password: oldP, new_password: n1,
+        captcha_id: _captchaIds.pwd,
+        captcha_code: capCode
       })
     });
     const d = await r.json();
-    if (!d.ok) { msg.textContent = d.error || '修改失败'; return; }
-    // 改密成功 → 用新密码登录
-    msg.textContent = '密码已更新，正在登录…';
-    $('userInput').value = _pendingPwdUser;
-    $('passInput').value = n1;
-    const lr = await fetch('/api/auth/login', {
-      method: 'POST', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: _pendingPwdUser, password: n1 })
-    });
-    const ld = await lr.json();
-    if (!ld.ok) {
-      msg.textContent = '密码已修改，但自动登录失败：' + (ld.error || '请手动登录');
-      $('pwdCard').style.display = 'none';
-      $('authCard').style.display = 'block';
+    if (!d.ok) {
+      msg.textContent = d.error || '修改失败';
+      loadCaptcha('pwd');
+      if (capInp) capInp.focus();
       return;
     }
-    userToken = ld.token;
-    localStorage.setItem(USER_KEY, userToken);
-    localStorage.setItem(USER_NAME_KEY, ld.user ? ld.user.username : _pendingPwdUser);
-    $('pwdCard').style.display = 'none';
+    // 改密成功 → 回到登录卡片并刷新验证码，避免无验证码自动登录失败
+    const uname = _pendingPwdUser;
     _pendingPwdUser = ''; _pendingPwdOld = '';
-    _authGen++;
-    await load();
+    _captchaIds.pwd = '';
+    $('pwdOld').value = ''; $('pwdNew').value = ''; $('pwdNew2').value = '';
+    if (capInp) capInp.value = '';
+    $('pwdCard').style.display = 'none';
+    $('authCard').style.display = 'block';
+    $('userInput').value = uname;
+    $('passInput').value = '';
+    $('authMsg').textContent = '密码已修改，请输入新密码和验证码登录';
+    loadCaptcha('auth');
+    try { $('passInput').focus(); } catch (e) { }
   } catch (e) {
     msg.textContent = '请求失败：' + e;
+    loadCaptcha('pwd');
   }
 }
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  const id = e.target && e.target.id;
+  if (id === 'authCaptchaInput' || id === 'passInput' || id === 'pass2Input' || id === 'userInput') {
+    if ($('authCard') && $('authCard').style.display !== 'none') doAuth();
+  } else if (id === 'pwdCaptchaInput' || id === 'pwdOld' || id === 'pwdNew' || id === 'pwdNew2') {
+    if ($('pwdCard') && $('pwdCard').style.display !== 'none') submitPwdChange();
+  }
+});
 
 function saveToken() {
   adminToken = $('tokenInput').value.trim();

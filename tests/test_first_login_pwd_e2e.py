@@ -81,6 +81,8 @@ srv = srv.replace('CONFIG_FILE = os.path.join(BASE_DIR, "config.json")',
 run_py = os.path.join(TMP, "srv.py")
 with open(run_py, "w", encoding="utf-8") as f:
     f.write(srv)
+with open(os.path.join(TMP, "config.json"), "w", encoding="utf-8") as f:
+    json.dump({"require_captcha": False}, f)
 
 env = dict(os.environ)
 env["PORT"] = str(PORT)

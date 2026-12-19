@@ -31,6 +31,8 @@ import server as S  # noqa: E402
 S.DATA_DIR = TMP
 S.DB_FILE = os.path.join(TMP, "test.db")
 S.CONFIG_FILE = os.path.join(TMP, "config.json")
+with open(S.CONFIG_FILE, "w", encoding="utf-8") as _f:
+    json.dump({"require_captcha": False}, _f)
 S._load_config()
 S.init_db()
 

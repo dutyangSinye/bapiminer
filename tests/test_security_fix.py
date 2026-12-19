@@ -119,7 +119,9 @@ def _stop_server(proc, log_fp):
 def test_security_hardening():
     token = "adm_secfix_unit_token_9876"
     with tempfile.TemporaryDirectory(prefix="bapi_secfix_") as tmp:
-        proc, log_fp, log_path, base = _start_server(tmp, {"admin_token": token})
+        proc, log_fp, log_path, base = _start_server(
+            tmp, {"admin_token": token, "require_captcha": False}
+        )
         try:
             # 1. 非法内核名校验前置：400 且不写入 rigs
             st, _h, body = _http(
@@ -269,6 +271,7 @@ def test_session_revocation_and_access_controls():
                 "admin_token": token,
                 "allow_register": False,
                 "allow_wildcard_command": False,
+                "require_captcha": False,
             },
         )
         try:
@@ -429,6 +432,174 @@ def test_xss_sanitization_csp_and_proxy_ip():
             _stop_server(proc, log_fp)
 
 
+def test_captcha_and_bruteforce_hardening():
+    import base64
+    import io
+    import threading
+    from contextlib import redirect_stdout
+    from http.server import ThreadingHTTPServer
+
+    token = "adm_cap_test_token_1357"
+    # 1) 真实子进程验证默认 require_captcha=True（config.json 不传该键）
+    with tempfile.TemporaryDirectory(prefix="bapi_cap_sub_") as tmp:
+        proc, log_fp, log_path, base = _start_server(
+            tmp, {"admin_token": token, "allow_register": True}
+        )
+        try:
+            st, _h, cap = _http(base, "GET", "/api/auth/captcha")
+            assert st == 200 and cap.get("ok") is True, (st, cap)
+            img = cap.get("image") or ""
+            assert img.startswith("data:image/png;base64,"), img[:60]
+            png_bytes = base64.b64decode(img.split(",", 1)[1])
+            assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n" and b"IHDR" in png_bytes and b"IEND" in png_bytes
+
+            # 缺验证码 / 错验证码 / 重放
+            st, _h, b = _http(base, "POST", "/api/auth/login",
+                              body={"username": "admin", "password": "InitialPassword123"})
+            assert st == 400 and b.get("need_captcha") is True and "验证码" in str(b.get("error")), (st, b)
+
+            st, _h, b = _http(base, "POST", "/api/auth/login",
+                              body={"username": "admin", "password": "InitialPassword123",
+                                    "captcha_id": cap["captcha_id"], "captcha_code": "WRONG"})
+            assert st == 400 and b.get("need_captcha") is True and "验证码" in str(b.get("error")), (st, b)
+
+            # 注册与未登录改密同样强制要求验证码
+            st, _h, b = _http(base, "POST", "/api/auth/register",
+                              body={"username": "botuser99", "password": "Password123"})
+            assert st == 400 and "验证码" in str(b.get("error")), (st, b)
+
+            st, _h, b = _http(base, "POST", "/api/auth/change_password",
+                              body={"username": "admin", "old_password": "InitialPassword123",
+                                    "new_password": "NewPassword123"})
+            assert st == 400 and "验证码" in str(b.get("error")), (st, b)
+
+            # 验证码签发单 IP 限流（上限 30/60s）
+            got_429 = False
+            for _ in range(35):
+                st_c, _h, _bc = _http(base, "GET", "/api/auth/captcha")
+                if st_c == 429:
+                    got_429 = True
+                    break
+            assert got_429, "验证码签发接口应触发 429 限流"
+        finally:
+            _stop_server(proc, log_fp)
+
+        log_txt = open(log_path, encoding="utf-8", errors="replace").read()
+        assert "require_captcha=True" in log_txt, log_txt
+        assert "[auth-fail]" in log_txt, log_txt
+
+    # 2) 进程内验证：正确验证码放行、一次性消费防重放、过期失效、已登录改密免验证码、
+    #    未登录改密/rig_login 双维度 IP 锁定、阶梯锁定、并发竞态 429
+    sys.path.insert(0, SRC_SERVER)
+    import importlib
+    import server as S
+    S = importlib.reload(S)
+    with tempfile.TemporaryDirectory(prefix="bapi_cap_inproc_", ignore_cleanup_errors=True) as tmp:
+        S.DATA_DIR = tmp
+        S.DB_FILE = os.path.join(tmp, "fleet.db")
+        S.CONFIG_FILE = os.path.join(tmp, "config.json")
+        with open(S.CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump({"admin_token": token}, f)
+        S._load_config()
+        S.init_db()
+        S._insert_user("capuser", "CapPass123", is_admin=0)
+        S.db().execute(
+            "INSERT INTO rigs(name,token,first_seen,last_seen,status) VALUES(?,?,?,?,?)",
+            ("cap-rig-1", "tok-cap-1", time.time(), time.time(), "online"),
+        )
+        S.db().commit()
+
+        port = _free_port()
+        httpd = ThreadingHTTPServer(("127.0.0.1", port), S.Handler)
+        httpd.daemon_threads = True
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d" % port
+        try:
+            # 2a. 正确验证码登录成功；同一 captcha_id 重放必须失败
+            st, _h, cap = _http(base, "GET", "/api/auth/captcha")
+            assert st == 200
+            cid = cap["captcha_id"]
+            real_code = S._captcha_store[cid][0]
+            st, _h, d_ok = _http(base, "POST", "/api/auth/login",
+                                 body={"username": "capuser", "password": "CapPass123",
+                                       "captcha_id": cid, "captcha_code": real_code.lower()})
+            assert st == 200 and d_ok.get("ok") and d_ok.get("token"), (st, d_ok)
+            tok = d_ok["token"]
+
+            st, _h, d_rep = _http(base, "POST", "/api/auth/login",
+                                  body={"username": "capuser", "password": "CapPass123",
+                                        "captcha_id": cid, "captcha_code": real_code})
+            assert st == 400 and "验证码" in str(d_rep.get("error")), (st, d_rep)
+
+            # 2b. 已登录用户带 X-User-Token 改密免验证码
+            st, _h, d_chg = _http(base, "POST", "/api/auth/change_password",
+                                  headers={"X-User-Token": tok},
+                                  body={"old_password": "CapPass123", "new_password": "CapPass456"})
+            assert st == 200 and d_chg.get("ok"), (st, d_chg)
+
+            # 2c. 过期验证码拒绝
+            st, _h, cap_exp = _http(base, "GET", "/api/auth/captcha")
+            cid_exp = cap_exp["captcha_id"]
+            code_exp = S._captcha_store[cid_exp][0]
+            S._captcha_store[cid_exp] = (code_exp, time.time() - 1)
+            st, _h, d_exp = _http(base, "POST", "/api/auth/login",
+                                  body={"username": "capuser", "password": "CapPass456",
+                                        "captcha_id": cid_exp, "captcha_code": code_exp})
+            assert st == 400 and "过期" in str(d_exp.get("error")), (st, d_exp)
+
+            # 2d. 阶梯锁定：5->600s, 10->1800s, 15->3600s
+            S.login_fail_clear("u:escalate")
+            locks = {}
+            for _ in range(15):
+                f, ls = S.login_fail_record("u:escalate")
+                locks[f] = ls
+            assert locks[4] == 0 and locks[5] == 600 and locks[10] == 1800 and locks[15] == 3600, locks
+
+            # 2e. 并发竞态拦截：同账号槽位占用时立即返回 429
+            assert S._acquire_auth_slot("u:capuser", "i:127.0.0.1") is True
+            try:
+                assert S._acquire_auth_slot("u:capuser", "i:127.0.0.1") is False
+                st, _h, d_busy = _http(base, "POST", "/api/rig_login",
+                                       headers={"X-Rig-Token": "tok-cap-1"},
+                                       body={"rig": "cap-rig-1", "username": "capuser", "password": "bad"})
+                assert st == 429, (st, d_busy)
+            finally:
+                S._release_auth_slot("u:capuser", "i:127.0.0.1")
+
+            # 2f. 未登录 change_password 与 rig_login 均记录 i:<ip> 失败维度
+            cap_buf = io.StringIO()
+            with redirect_stdout(cap_buf):
+                st, _h, cap2 = _http(base, "GET", "/api/auth/captcha")
+                c2 = cap2["captcha_id"]
+                _http(base, "POST", "/api/auth/change_password",
+                      headers={"X-Real-IP": "198.51.100.7"},
+                      body={"username": "capuser", "old_password": "wrong",
+                            "new_password": "NewPassword999",
+                            "captcha_id": c2, "captcha_code": S._captcha_store[c2][0]})
+                _http(base, "POST", "/api/rig_login",
+                      headers={"X-Rig-Token": "tok-cap-1", "X-Real-IP": "198.51.100.8"},
+                      body={"rig": "cap-rig-1", "username": "capuser", "password": "wrong"})
+            assert S.db().execute("SELECT fails FROM login_fail WHERE key=?", ("i:198.51.100.7",)).fetchone() is not None
+            assert S.db().execute("SELECT fails FROM login_fail WHERE key=?", ("i:198.51.100.8",)).fetchone() is not None
+            assert S.db().execute("SELECT fails FROM login_fail WHERE key=?", ("r:cap-rig-1",)).fetchone() is not None
+            assert "198.51.100.7" in cap_buf.getvalue() and "198.51.100.8" in cap_buf.getvalue(), cap_buf.getvalue()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            try:
+                c = getattr(S._conn_local, "c", None)
+                if c is not None:
+                    c.close()
+                    S._conn_local.c = None
+            except Exception:
+                pass
+
+    # 3) 前端页面包含验证码 UI 元素与调用
+    html_src = open(os.path.join(ROOT, "server", "static", "index.html"), encoding="utf-8").read()
+    for marker in ("authCaptchaImg", "authCaptchaInput", "pwdCaptchaImg", "pwdCaptchaInput", "loadCaptcha", "/api/auth/captcha"):
+        assert marker in html_src, marker
+
+
 if __name__ == "__main__":
     test_security_hardening()
     print("[PASS] test_security_hardening")
@@ -440,4 +611,6 @@ if __name__ == "__main__":
     print("[PASS] test_session_revocation_and_access_controls")
     test_xss_sanitization_csp_and_proxy_ip()
     print("[PASS] test_xss_sanitization_csp_and_proxy_ip")
+    test_captcha_and_bruteforce_hardening()
+    print("[PASS] test_captcha_and_bruteforce_hardening")
     print("ALL SECURITY TESTS PASSED")

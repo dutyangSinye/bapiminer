@@ -43,6 +43,7 @@
 收益: 每 10 分钟从性价比榜服务拉 PRL 实时收益率(USDT/TH/s/天)折算。
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -52,6 +53,7 @@ import shutil
 import re
 import secrets
 import sqlite3
+import struct
 import sys
 import glob
 import gzip
@@ -59,6 +61,7 @@ import threading
 import time
 import traceback
 import urllib.request
+import zlib
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote, quote
@@ -213,6 +216,7 @@ _db_lock = threading.Lock()
 _admin_token = ""
 _allow_register = True
 _allow_wildcard_command = True
+_require_captcha = True
 _cors_origins = ["*"]
 _blocked_ips = set()    # 注册来源 IP 黑名单（config.json 的 blocked_register_ips）
 _cfg = {}
@@ -252,7 +256,7 @@ def _parse_cors_origins(val):
 
 
 def _load_config():
-    global _admin_token, _allow_register, _allow_wildcard_command, _cors_origins, _blocked_ips, _cfg
+    global _admin_token, _allow_register, _allow_wildcard_command, _require_captcha, _cors_origins, _blocked_ips, _cfg
     os.makedirs(DATA_DIR, exist_ok=True)
     cfg = {}
     if os.path.isfile(CONFIG_FILE):
@@ -277,10 +281,12 @@ def _load_config():
     _allow_register = bool(cfg.get("allow_register", True))
     # 默认允许 rig='*' 以兼容现有契约；生产可在 config.json 设 allow_wildcard_command=false 禁用全站广播
     _allow_wildcard_command = bool(cfg.get("allow_wildcard_command", True))
+    # 图形验证码（默认开启，阻拦登录/注册/未登录改密的自动化撞库与爆破）
+    _require_captcha = bool(cfg.get("require_captcha", True))
     _cors_origins = _parse_cors_origins(cfg.get("cors_origins"))
     _blocked_ips = set(str(x).strip() for x in (cfg.get("blocked_register_ips") or []) if str(x).strip())
-    print("[security] allow_register=%s allow_wildcard_command=%s 注册黑名单 IP: %s"
-          % (_allow_register, _allow_wildcard_command, sorted(_blocked_ips) or "无"))
+    print("[security] allow_register=%s allow_wildcard_command=%s require_captcha=%s 注册黑名单 IP: %s"
+          % (_allow_register, _allow_wildcard_command, _require_captcha, sorted(_blocked_ips) or "无"))
 
 
 # ---------------------------------------------------------------- 数据库
@@ -561,6 +567,293 @@ def _row_must_change(row):
         return 0
 
 
+# ---------------------------------------------------------------- 图形验证码（纯标准库 PNG）
+
+CAPTCHA_CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+CAPTCHA_LEN = 5
+CAPTCHA_TTL = 180
+CAPTCHA_MAX_STORE = 5000
+CAPTCHA_ISSUE_MAX = 30
+CAPTCHA_ISSUE_WIN = 60
+
+_CAPTCHA_FONT = {
+    "2": (" ### ", "#   #", "    #", "  ## ", " #   ", "#    ", "#####"),
+    "3": (" ### ", "#   #", "    #", " ### ", "    #", "#   #", " ### "),
+    "4": ("   # ", "  ## ", " # # ", "#  # ", "#####", "   # ", "   # "),
+    "5": ("#####", "#    ", "#### ", "    #", "    #", "#   #", " ### "),
+    "6": (" ### ", "#    ", "#    ", "#### ", "#   #", "#   #", " ### "),
+    "7": ("#####", "    #", "   # ", "  #  ", " #   ", " #   ", " #   "),
+    "8": (" ### ", "#   #", "#   #", " ### ", "#   #", "#   #", " ### "),
+    "9": (" ### ", "#   #", "#   #", " ####", "    #", "   # ", " ##  "),
+    "A": ("  #  ", " # # ", "#   #", "#   #", "#####", "#   #", "#   #"),
+    "B": ("#### ", "#   #", "#   #", "#### ", "#   #", "#   #", "#### "),
+    "C": (" ### ", "#   #", "#    ", "#    ", "#    ", "#   #", " ### "),
+    "D": ("#### ", "#   #", "#   #", "#   #", "#   #", "#   #", "#### "),
+    "E": ("#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#####"),
+    "F": ("#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#    "),
+    "G": (" ### ", "#   #", "#    ", "# ###", "#   #", "#   #", " ####"),
+    "H": ("#   #", "#   #", "#   #", "#####", "#   #", "#   #", "#   #"),
+    "J": ("  ###", "   # ", "   # ", "   # ", "#  # ", "#  # ", " ##  "),
+    "K": ("#   #", "#  # ", "# #  ", "##   ", "# #  ", "#  # ", "#   #"),
+    "L": ("#    ", "#    ", "#    ", "#    ", "#    ", "#    ", "#####"),
+    "M": ("#   #", "## ##", "# # #", "# # #", "#   #", "#   #", "#   #"),
+    "N": ("#   #", "##  #", "# # #", "#  ##", "#   #", "#   #", "#   #"),
+    "P": ("#### ", "#   #", "#   #", "#### ", "#    ", "#    ", "#    "),
+    "Q": (" ### ", "#   #", "#   #", "#   #", "# # #", "#  # ", " ## #"),
+    "R": ("#### ", "#   #", "#   #", "#### ", "# #  ", "#  # ", "#   #"),
+    "S": (" ####", "#    ", "#    ", " ### ", "    #", "    #", "#### "),
+    "T": ("#####", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", "  #  "),
+    "U": ("#   #", "#   #", "#   #", "#   #", "#   #", "#   #", " ### "),
+    "V": ("#   #", "#   #", "#   #", "#   #", "#   #", " # # ", "  #  "),
+    "W": ("#   #", "#   #", "#   #", "# # #", "# # #", "## ##", "#   #"),
+    "X": ("#   #", "#   #", " # # ", "  #  ", " # # ", "#   #", "#   #"),
+    "Y": ("#   #", "#   #", " # # ", "  #  ", "  #  ", "  #  ", "  #  "),
+    "Z": ("#####", "    #", "   # ", "  #  ", " #   ", "#    ", "#####"),
+}
+
+_captcha_lock = threading.Lock()
+_captcha_store = {}      # cid -> (code_upper, expires_at)
+_captcha_issue_ts = {}   # ip -> [ts, ...]
+
+
+def _png_chunk(ctype, data):
+    return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+
+
+def _encode_png_rgb(w, h, buf):
+    raw = bytearray()
+    stride = w * 3
+    for y in range(h):
+        raw.append(0)
+        off = y * stride
+        raw.extend(buf[off:off + stride])
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+            + _png_chunk(b"IEND", b""))
+
+
+def _render_captcha_png(code):
+    """纯标准库生成带波浪扭曲、干扰线与噪点的 PNG 验证码（无 Pillow、无 SVG 明文）。"""
+    w, h = 156, 48
+    buf = bytearray(w * h * 3)
+    # 浅灰蓝渐变背景，兼顾深/浅色主题且不易被简单二值化
+    r0 = 232 + secrets.randbelow(14)
+    g0 = 237 + secrets.randbelow(12)
+    b0 = 243 + secrets.randbelow(10)
+    dr = secrets.randbelow(13) - 6
+    dg = secrets.randbelow(13) - 6
+    db = secrets.randbelow(11) - 5
+    for y in range(h):
+        ty = y / float(h - 1)
+        for x in range(w):
+            tx = x / float(w - 1)
+            n = (secrets.randbelow(7) - 3)
+            idx = (y * w + x) * 3
+            buf[idx] = max(0, min(255, int(r0 + dr * tx + n)))
+            buf[idx + 1] = max(0, min(255, int(g0 + dg * ty + n)))
+            buf[idx + 2] = max(0, min(255, int(b0 + db * (tx - ty) + n)))
+
+    def _px(px, py, col):
+        if 0 <= px < w and 0 <= py < h:
+            idx = (py * w + px) * 3
+            buf[idx], buf[idx + 1], buf[idx + 2] = col
+
+    def _line(x0, y0, x1, y1, col, thick=0):
+        steps = max(abs(x1 - x0), abs(y1 - y0), 1)
+        for i in range(steps + 1):
+            t = i / float(steps)
+            px = int(round(x0 + (x1 - x0) * t))
+            py = int(round(y0 + (y1 - y0) * t))
+            _px(px, py, col)
+            if thick:
+                _px(px, py + 1, col)
+
+    # 底层柔和干扰线（保持与深色字符的明显明暗差，便于人眼分辨）
+    bg_cols = ((182, 194, 208), (168, 182, 198), (174, 196, 192), (180, 188, 210))
+    for _ in range(4):
+        _line(secrets.randbelow(28), secrets.randbelow(h),
+              w - 1 - secrets.randbelow(28), secrets.randbelow(h),
+              secrets.choice(bg_cols), thick=0)
+
+    # 字符绘制（随机偏移、轻度倾斜与波浪、斜向补笔、深色高对比）
+    fg_cols = (
+        (15, 23, 42),
+        (30, 58, 138),
+        (17, 94, 89),
+        (88, 28, 135),
+        (127, 29, 29),
+        (22, 78, 99),
+    )
+    wave_phase = secrets.randbelow(628) / 100.0
+    wave_amp = 0.6 + (secrets.randbelow(7) / 10.0)
+    wave_freq = 0.06 + (secrets.randbelow(5) / 100.0)
+    x_cursor = 11
+    for ch in code:
+        glyph = _CAPTCHA_FONT.get(ch) or _CAPTCHA_FONT["X"]
+        col = secrets.choice(fg_cols)
+        y_off = 8 + secrets.randbelow(7)
+        shear = (secrets.randbelow(33) - 16) / 100.0
+        scale_x = 4
+        scale_y = 4
+
+        def _dot(gx_f, gy_f, sz=3):
+            base_ly = gy_f * scale_y
+            for sy in range(sz):
+                yy = int(round(base_ly + sy))
+                dx_shear = int(round((yy - 14.0) * shear))
+                base_lx = int(round(x_cursor + gx_f * scale_x)) + dx_shear
+                for sx in range(sz):
+                    lx = base_lx + sx
+                    wy = int(round(wave_amp * math.sin(lx * wave_freq + wave_phase)))
+                    _px(lx, int(round(y_off + yy + wy)), col)
+
+        for gy, row in enumerate(glyph):
+            for gx, mark in enumerate(row):
+                if mark != "#":
+                    continue
+                _dot(gx, gy, sz=4)
+                # 斜向像素补笔，让 Z/R/C/Y/K/9 等字形笔画连贯
+                if gy + 1 < len(glyph):
+                    if gx + 1 < len(row) and glyph[gy + 1][gx + 1] == "#" and glyph[gy][gx + 1] != "#" and glyph[gy + 1][gx] != "#":
+                        _dot(gx + 0.5, gy + 0.5, sz=3)
+                    if gx - 1 >= 0 and glyph[gy + 1][gx - 1] == "#" and glyph[gy][gx - 1] != "#" and glyph[gy + 1][gx] != "#":
+                        _dot(gx - 0.5, gy + 0.5, sz=3)
+        x_cursor += 25 + secrets.randbelow(4)
+
+    # 细浅前置曲线（妨碍简单垂直投影切分，保留人工可读性）
+    for _ in range(2):
+        col = secrets.choice(((148, 163, 184), (160, 174, 192), (138, 156, 178)))
+        y_base = 12 + secrets.randbelow(24)
+        amp = 3 + secrets.randbelow(6)
+        phase = secrets.randbelow(628) / 100.0
+        freq = 0.045 + secrets.randbelow(4) / 100.0
+        for x in range(w):
+            py = int(round(y_base + amp * math.sin(x * freq + phase)))
+            _px(x, py, col)
+
+    # 随机噪点
+    dot_cols = ((148, 163, 184), (120, 136, 156), (170, 184, 200), (100, 116, 139))
+    for _ in range(95):
+        _px(secrets.randbelow(w), secrets.randbelow(h), secrets.choice(dot_cols))
+
+    return _encode_png_rgb(w, h, buf)
+
+
+def create_captcha(ip=""):
+    """签发一次性图形验证码。返回 (payload, http_code)。"""
+    now = time.time()
+    ip_key = str(ip or "-")[:64]
+    with _captcha_lock:
+        if len(_captcha_issue_ts) > 5000:
+            cutoff = now - CAPTCHA_ISSUE_WIN
+            for k in [k for k, arr in _captcha_issue_ts.items() if not arr or arr[-1] < cutoff]:
+                _captcha_issue_ts.pop(k, None)
+        arr = [t for t in _captcha_issue_ts.get(ip_key, ()) if now - t < CAPTCHA_ISSUE_WIN]
+        if len(arr) >= CAPTCHA_ISSUE_MAX:
+            _captcha_issue_ts[ip_key] = arr
+            return {"ok": False, "error": "验证码请求过于频繁，请稍后再试"}, 429
+        arr.append(now)
+        _captcha_issue_ts[ip_key] = arr
+
+        # 清理过期验证码并限制总内存占用
+        expired = [k for k, v in _captcha_store.items() if v[1] < now]
+        for k in expired:
+            _captcha_store.pop(k, None)
+        if len(_captcha_store) >= CAPTCHA_MAX_STORE:
+            oldest = sorted(_captcha_store.items(), key=lambda kv: kv[1][1])[:max(1, len(_captcha_store) - CAPTCHA_MAX_STORE + 1)]
+            for k, _v in oldest:
+                _captcha_store.pop(k, None)
+
+    code = "".join(secrets.choice(CAPTCHA_CHARS) for _ in range(CAPTCHA_LEN))
+    cid = secrets.token_urlsafe(18)
+    png = _render_captcha_png(code)
+    with _captcha_lock:
+        _captcha_store[cid] = (code, now + CAPTCHA_TTL)
+    return {
+        "ok": True,
+        "captcha_id": cid,
+        "image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+        "expires_in": CAPTCHA_TTL,
+    }, 200
+
+
+def verify_captcha(captcha_id, captcha_code):
+    """一次性核验验证码（无论对错立即作废，防重放与暴力穷举）。"""
+    if not _require_captcha:
+        return True, ""
+    cid = str(captcha_id or "").strip()
+    code = str(captcha_code or "").strip().upper()
+    if not cid or not code:
+        return False, "请输入验证码"
+    with _captcha_lock:
+        entry = _captcha_store.pop(cid, None)
+    if entry is None or entry[1] < time.time():
+        return False, "验证码错误或已过期"
+    if not hmac.compare_digest(code, entry[0]):
+        return False, "验证码错误或已过期"
+    return True, ""
+
+
+_inflight_auth_lock = threading.Lock()
+_inflight_auth_u = {}    # key_u -> count (max 1: 严格串行化同账号密码校验，阻断并发竞态爆破)
+_inflight_auth_i = {}    # key_i -> count (max 3: 限制单 IP 并发 PBKDF2 校验)
+_INFLIGHT_MAX_USER = 1
+_INFLIGHT_MAX_IP = 3
+
+_auth_fail_log_lock = threading.Lock()
+_auth_fail_log_ts = {}
+
+
+def _acquire_auth_slot(key_u, key_i):
+    with _inflight_auth_lock:
+        cu = _inflight_auth_u.get(key_u, 0)
+        ci = _inflight_auth_i.get(key_i, 0)
+        if cu >= _INFLIGHT_MAX_USER or ci >= _INFLIGHT_MAX_IP:
+            return False
+        _inflight_auth_u[key_u] = cu + 1
+        _inflight_auth_i[key_i] = ci + 1
+        return True
+
+
+def _release_auth_slot(key_u, key_i):
+    with _inflight_auth_lock:
+        cu = _inflight_auth_u.get(key_u, 0) - 1
+        if cu <= 0:
+            _inflight_auth_u.pop(key_u, None)
+        else:
+            _inflight_auth_u[key_u] = cu
+        ci = _inflight_auth_i.get(key_i, 0) - 1
+        if ci <= 0:
+            _inflight_auth_i.pop(key_i, None)
+        else:
+            _inflight_auth_i[key_i] = ci
+
+
+def _clean_log_val(val, limit=64):
+    return str(val or "-").replace("\r", " ").replace("\n", " ")[:limit]
+
+
+def log_auth_fail(endpoint, username, ip, fails=0, lock_sec=0, reason="bad_credentials"):
+    """节流记录失败登录与攻击源 IP，便于审计封禁且防日志刷屏。"""
+    u = _clean_log_val(username, 48)
+    ip_s = _clean_log_val(ip, 64)
+    key = (endpoint, u.lower(), ip_s, reason)
+    now = time.time()
+    with _auth_fail_log_lock:
+        if len(_auth_fail_log_ts) > 5000:
+            cutoff = now - 600
+            for k in [k for k, t in _auth_fail_log_ts.items() if t < cutoff]:
+                _auth_fail_log_ts.pop(k, None)
+        last = _auth_fail_log_ts.get(key, 0.0)
+        if fails > 3 and lock_sec <= 0 and now - last < 10.0:
+            return
+        _auth_fail_log_ts[key] = now
+    print("[auth-fail] ep=%s user=%r ip=%s fails=%d lock=%ds reason=%s"
+          % (endpoint, u, ip_s, int(fails), int(lock_sec), reason), flush=True)
+
+
 def login_fail_check(key):
     """检查是否被锁。返回剩余秒数（0 = 未锁）。"""
     row = db().execute("SELECT * FROM login_fail WHERE key=?", (key,)).fetchone()
@@ -570,7 +863,7 @@ def login_fail_check(key):
 
 
 def login_fail_record(key):
-    """累加失败次数；超阈值则锁定。"""
+    """累加失败次数；阶梯锁定（5次=10m，10次=30m，15+次=1h）。返回 (fails, lock_sec)。"""
     c = db()
     now = time.time()
     with _db_lock:
@@ -578,12 +871,21 @@ def login_fail_record(key):
         if row is None:
             c.execute("INSERT INTO login_fail(key,fails,locked_until,last_fail) VALUES(?,?,?,?)",
                       (key, 1, 0.0, now))
-        else:
-            fails = int(row["fails"] or 0) + 1
-            locked = now + LOGIN_LOCK_SEC if fails >= LOGIN_MAX_FAIL else 0.0
-            c.execute("UPDATE login_fail SET fails=?, locked_until=?, last_fail=? WHERE key=?",
-                      (fails, locked, now, key))
+            c.commit()
+            return 1, 0
+        fails = int(row["fails"] or 0) + 1
+        lock_sec = 0
+        if fails >= 15:
+            lock_sec = LOGIN_LOCK_SEC * 6
+        elif fails >= 10:
+            lock_sec = LOGIN_LOCK_SEC * 3
+        elif fails >= LOGIN_MAX_FAIL:
+            lock_sec = LOGIN_LOCK_SEC
+        locked = now + lock_sec if lock_sec else 0.0
+        c.execute("UPDATE login_fail SET fails=?, locked_until=?, last_fail=? WHERE key=?",
+                  (fails, locked, now, key))
         c.commit()
+        return fails, int(lock_sec)
 
 
 def login_fail_clear(key):
@@ -834,26 +1136,29 @@ def register_user(username, password, ua="", ip=""):
     return True, {"ok": True, "token": tok, "user": user_public(row)}
 
 
-def login_user(username, password, ua="", ip=""):
-    """登录。返回 (ok, payload)。防爆破：用户名 + IP 双维度计数。"""
+def login_user(username, password, ua="", ip="", endpoint="/api/auth/login"):
+    """登录。返回 (ok, payload)。防爆破：用户名 + IP 双维度计数 + 阶梯锁定 + 审计日志。"""
     username = str(username or "").strip()
     key_u = "u:" + username.lower()
     key_i = "i:" + str(ip or "")
     for k in (key_u, key_i):
         left = login_fail_check(k)
         if left:
-            return False, {"ok": False, "error": "登录失败次数过多，请 %d 秒后再试" % left}
+            return False, {"ok": False, "error": "登录失败次数过多，请 %d 秒后再试" % left,
+                           "need_captcha": _require_captcha, "_http": 429}
     row = user_by_name(username)
     if row is None:
-        login_fail_record(key_u)
-        login_fail_record(key_i)
-        return False, {"ok": False, "error": "用户名或密码错误"}
+        fu, lu = login_fail_record(key_u)
+        _fi, li = login_fail_record(key_i)
+        log_auth_fail(endpoint, username, ip, fu, max(lu, li), reason="no_user")
+        return False, {"ok": False, "error": "用户名或密码错误", "need_captcha": _require_captcha}
     if not verify_password(password, row["pwd_hash"], row["pwd_salt"]):
-        login_fail_record(key_u)
-        login_fail_record(key_i)
-        return False, {"ok": False, "error": "用户名或密码错误"}
+        fu, lu = login_fail_record(key_u)
+        _fi, li = login_fail_record(key_i)
+        log_auth_fail(endpoint, username, ip, fu, max(lu, li), reason="bad_password")
+        return False, {"ok": False, "error": "用户名或密码错误", "need_captcha": _require_captcha}
     if row["status"] != "active":
-        return False, {"ok": False, "error": "该账号已被禁用"}
+        return False, {"ok": False, "error": "该账号已被禁用", "need_captcha": _require_captcha}
     login_fail_clear(key_u)
     login_fail_clear(key_i)
     c = db()
@@ -3866,6 +4171,10 @@ class Handler(BaseHTTPRequestHandler):
                 c.commit()
             return self._json({"ok": True, "commands": [dict(x) for x in pend]})
 
+        if p == "/api/auth/captcha":
+            out, code = create_captcha(self._client_ip())
+            return self._json(out, code)
+
         if p == "/api/auth/me":
             auth = self._auth()
             if not auth:
@@ -4282,22 +4591,54 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json()
             if "__error__" in body:
                 return self._json({"ok": False, "error": body["__error__"]}, 400)
+            if not _allow_register:
+                return self._json({"ok": False, "error": "本中控已关闭注册，请联系管理员开号"}, 400)
+            ip = self._client_ip()
+            if _require_captcha:
+                ok_cap, err_cap = verify_captcha(body.get("captcha_id"), body.get("captcha_code"))
+                if not ok_cap:
+                    log_auth_fail("/api/auth/register", body.get("username"), ip, reason="bad_captcha")
+                    return self._json({"ok": False, "error": err_cap, "need_captcha": True}, 400)
             ok, out = register_user(body.get("username"), body.get("password"),
-                                    self.headers.get("User-Agent") or "", self._client_ip())
+                                    self.headers.get("User-Agent") or "", ip)
+            if not ok and _require_captcha:
+                out["need_captcha"] = True
             return self._json(out, 200 if ok else 400)
 
         if p == "/api/auth/login":
             body = self._read_json()
             if "__error__" in body:
                 return self._json({"ok": False, "error": body["__error__"]}, 400)
-            ok, out = login_user(body.get("username"), body.get("password"),
-                                 self.headers.get("User-Agent") or "", self._client_ip())
-            return self._json(out, 200 if ok else 401)
+            username = str(body.get("username") or "").strip()
+            ip = self._client_ip()
+            key_u = "u:" + username.lower()
+            key_i = "i:" + str(ip or "")
+            for k in (key_u, key_i):
+                left = login_fail_check(k)
+                if left:
+                    return self._json({"ok": False, "error": "登录失败次数过多，请 %d 秒后再试" % left,
+                                       "need_captcha": _require_captcha}, 429)
+            if _require_captcha:
+                ok_cap, err_cap = verify_captcha(body.get("captcha_id"), body.get("captcha_code"))
+                if not ok_cap:
+                    log_auth_fail("/api/auth/login", username, ip, reason="bad_captcha")
+                    return self._json({"ok": False, "error": err_cap, "need_captcha": True}, 400)
+            if not _acquire_auth_slot(key_u, key_i):
+                log_auth_fail("/api/auth/login", username, ip, reason="concurrency_limit")
+                return self._json({"ok": False, "error": "认证请求过于频繁，请稍后再试",
+                                   "need_captcha": _require_captcha}, 429)
+            try:
+                ok, out = login_user(username, body.get("password"),
+                                     self.headers.get("User-Agent") or "", ip)
+            finally:
+                _release_auth_slot(key_u, key_i)
+            code = out.pop("_http", 200 if ok else 401)
+            return self._json(out, code)
 
         if p == "/api/auth/change_password":
             # 修改密码。两种调用方式：
-            #  ① 首次登录强制改密：未登录态，带 username + old_password + new_password
-            #  ② 已登录用户自助改密：带 X-User-Token + old_password + new_password
+            #  ① 首次登录强制改密：未登录态，带 username + old_password + new_password + 验证码
+            #  ② 已登录用户自助改密：带 X-User-Token + old_password + new_password（无需验证码）
             body = self._read_json()
             if "__error__" in body:
                 return self._json({"ok": False, "error": body["__error__"]}, 400)
@@ -4305,6 +4646,7 @@ class Handler(BaseHTTPRequestHandler):
             new_pwd = str(body.get("new_password") or "")
             tok = self.headers.get("X-User-Token") or ""
             username = str(body.get("username") or "").strip()
+            ip = self._client_ip()
             uid = 0
             if tok:
                 row = db().execute("SELECT user_id FROM sessions WHERE token=?",
@@ -4313,26 +4655,54 @@ class Handler(BaseHTTPRequestHandler):
                     return self._deny()
                 uid = int(row["user_id"])
                 keep_tok = tok
+                ok, out = change_password(uid, old_pwd, new_pwd, keep_token=keep_tok)
+                return self._json(out, 200 if ok else 400)
             elif username:
                 keep_tok = ""
-                # 未登录态：必须能通过旧密码证明身份。这里和登录接口共用
-                # 用户名维度限流，防止对预置/任意账号的旧密码无限爆破。
                 key_u = "u:" + username.lower()
-                left = login_fail_check(key_u)
-                if left:
-                    return self._json({"ok": False,
-                                       "error": "尝试次数过多，请 %d 秒后再试" % left}, 429)
-                urow = user_by_name(username)
-                if urow is None or not verify_password(old_pwd, urow["pwd_hash"],
-                                                      urow["pwd_salt"]):
-                    login_fail_record(key_u)
-                    return self._json({"ok": False, "error": "原密码不正确"}, 401)
-                login_fail_clear(key_u)
-                uid = int(urow["id"])
+                key_i = "i:" + str(ip or "")
+                for k in (key_u, key_i):
+                    left = login_fail_check(k)
+                    if left:
+                        return self._json({"ok": False,
+                                           "error": "尝试次数过多，请 %d 秒后再试" % left,
+                                           "need_captcha": _require_captcha}, 429)
+                if _require_captcha:
+                    ok_cap, err_cap = verify_captcha(body.get("captcha_id"), body.get("captcha_code"))
+                    if not ok_cap:
+                        log_auth_fail("/api/auth/change_password", username, ip, reason="bad_captcha")
+                        return self._json({"ok": False, "error": err_cap, "need_captcha": True}, 400)
+                if not _acquire_auth_slot(key_u, key_i):
+                    log_auth_fail("/api/auth/change_password", username, ip, reason="concurrency_limit")
+                    return self._json({"ok": False, "error": "认证请求过于频繁，请稍后再试",
+                                       "need_captcha": _require_captcha}, 429)
+                try:
+                    for k in (key_u, key_i):
+                        left = login_fail_check(k)
+                        if left:
+                            return self._json({"ok": False,
+                                               "error": "尝试次数过多，请 %d 秒后再试" % left,
+                                               "need_captcha": _require_captcha}, 429)
+                    urow = user_by_name(username)
+                    if urow is None or not verify_password(old_pwd, urow["pwd_hash"],
+                                                          urow["pwd_salt"]):
+                        fu, lu = login_fail_record(key_u)
+                        _fi, li = login_fail_record(key_i)
+                        log_auth_fail("/api/auth/change_password", username, ip, fu, max(lu, li),
+                                      reason="no_user" if urow is None else "bad_password")
+                        return self._json({"ok": False, "error": "原密码不正确",
+                                           "need_captcha": _require_captcha}, 401)
+                    login_fail_clear(key_u)
+                    login_fail_clear(key_i)
+                    uid = int(urow["id"])
+                    ok, out = change_password(uid, old_pwd, new_pwd, keep_token=keep_tok)
+                    if not ok and _require_captcha:
+                        out["need_captcha"] = True
+                    return self._json(out, 200 if ok else 400)
+                finally:
+                    _release_auth_slot(key_u, key_i)
             else:
                 return self._json({"ok": False, "error": "缺少身份信息"}, 401)
-            ok, out = change_password(uid, old_pwd, new_pwd, keep_token=keep_tok)
-            return self._json(out, 200 if ok else 400)
 
         if p == "/api/auth/logout":
             tok = self.headers.get("X-User-Token") or ""
@@ -4343,7 +4713,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/rig_login":
             # 矿机端登录 + 首次自动挂载（R2/R3）
-            # 机器身份：X-Rig-Token + rig name；人的身份：用户名密码
+            # 机器身份：X-Rig-Token + rig name；人的身份：用户名密码（客户端不走图形验证码，强化限流与并发控制）
             body = self._read_json()
             if "__error__" in body:
                 return self._json({"ok": False, "error": body["__error__"]}, 400)
@@ -4356,17 +4726,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": err}, 401)
             username = str(body.get("username") or "").strip()
             pwd = str(body.get("password") or "")
+            ip = self._client_ip()
             key_u = "u:" + username.lower()
-            left = login_fail_check(key_u)
-            if left:
-                return self._json({"ok": False, "error": "登录失败次数过多，请 %d 秒后再试" % left}, 429)
-            row = user_by_name(username)
-            if row is None or not verify_password(pwd, row["pwd_hash"], row["pwd_salt"]):
-                login_fail_record(key_u)
-                return self._json({"ok": False, "error": "用户名或密码错误"}, 401)
-            if row["status"] != "active":
-                return self._json({"ok": False, "error": "该账号已被禁用"}, 403)
-            login_fail_clear(key_u)
+            key_i = "i:" + str(ip or "")
+            key_r = "r:" + rig.lower()
+            for k in (key_u, key_i, key_r):
+                left = login_fail_check(k)
+                if left:
+                    return self._json({"ok": False, "error": "登录失败次数过多，请 %d 秒后再试" % left}, 429)
+            if not _acquire_auth_slot(key_u, key_i):
+                log_auth_fail("/api/rig_login", username, ip, reason="concurrency_limit")
+                return self._json({"ok": False, "error": "认证请求过于频繁，请稍后再试"}, 429)
+            try:
+                for k in (key_u, key_i, key_r):
+                    left = login_fail_check(k)
+                    if left:
+                        return self._json({"ok": False, "error": "登录失败次数过多，请 %d 秒后再试" % left}, 429)
+                row = user_by_name(username)
+                if row is None or not verify_password(pwd, row["pwd_hash"], row["pwd_salt"]):
+                    fu, lu = login_fail_record(key_u)
+                    _fi, li = login_fail_record(key_i)
+                    _fr, lr = login_fail_record(key_r)
+                    log_auth_fail("/api/rig_login", username, ip, fu, max(lu, li, lr),
+                                  reason="no_user" if row is None else "bad_password")
+                    return self._json({"ok": False, "error": "用户名或密码错误"}, 401)
+                if row["status"] != "active":
+                    return self._json({"ok": False, "error": "该账号已被禁用"}, 403)
+                login_fail_clear(key_u)
+                login_fail_clear(key_i)
+                login_fail_clear(key_r)
+            finally:
+                _release_auth_slot(key_u, key_i)
             uid = row["id"]
             # ★ 部署预置账号：首次登录必须先改密。此时不放行 token，
             #   也不做归属绑定 —— 改完密重新登录才走下面的绑定流程。
