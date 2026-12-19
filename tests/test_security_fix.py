@@ -583,6 +583,34 @@ def test_captcha_and_bruteforce_hardening():
             assert S.db().execute("SELECT fails FROM login_fail WHERE key=?", ("i:198.51.100.8",)).fetchone() is not None
             assert S.db().execute("SELECT fails FROM login_fail WHERE key=?", ("r:cap-rig-1",)).fetchone() is not None
             assert "198.51.100.7" in cap_buf.getvalue() and "198.51.100.8" in cap_buf.getvalue(), cap_buf.getvalue()
+
+            # 2g. 离线矿机禁止通过 rig_login/poll 自动换码接管，防绕过验证码爆破
+            S.db().execute(
+                "INSERT INTO rigs(name,token,first_seen,last_seen,status) VALUES(?,?,?,?,?)",
+                ("cap-offline-rig", "rig-real-secret-token", time.time() - 86400, time.time() - 86400, "offline"),
+            )
+            S.db().commit()
+            st_hijack, _h, d_hijack = _http(
+                base, "POST", "/api/rig_login",
+                headers={"X-Rig-Token": "attacker-token-999", "X-Real-IP": "198.51.100.9"},
+                body={"rig": "cap-offline-rig", "username": "capuser", "password": "wrong"},
+            )
+            assert st_hijack == 401 and "token mismatch" in str(d_hijack.get("error")), (st_hijack, d_hijack)
+            tok_after = S.db().execute("SELECT token FROM rigs WHERE name=?", ("cap-offline-rig",)).fetchone()[0]
+            assert tok_after == "rig-real-secret-token", tok_after
+
+            st_poll_h, _h, _dp = _http(
+                base, "GET", "/api/poll?name=cap-offline-rig",
+                headers={"X-Rig-Token": "attacker-token-999"},
+            )
+            assert st_poll_h == 401, st_poll_h
+            assert S.db().execute("SELECT token FROM rigs WHERE name=?", ("cap-offline-rig",)).fetchone()[0] == "rig-real-secret-token"
+
+            # 2h. close_thread_db() 释放线程本地 SQLite 连接
+            S.db()
+            assert getattr(S._conn_local, "c", None) is not None
+            S.close_thread_db()
+            assert getattr(S._conn_local, "c", None) is None
         finally:
             httpd.shutdown()
             httpd.server_close()

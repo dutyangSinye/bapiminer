@@ -310,6 +310,17 @@ def db():
     return c
 
 
+def close_thread_db():
+    """关闭当前请求线程持有的 SQLite 连接，防止 ThreadingHTTPServer 并发下句柄耗尽。"""
+    c = getattr(_conn_local, "c", None)
+    if c is not None:
+        _conn_local.c = None
+        try:
+            c.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def init_db():
     c = db()
     c.executescript("""
@@ -847,7 +858,7 @@ def log_auth_fail(endpoint, username, ip, fails=0, lock_sec=0, reason="bad_crede
             for k in [k for k, t in _auth_fail_log_ts.items() if t < cutoff]:
                 _auth_fail_log_ts.pop(k, None)
         last = _auth_fail_log_ts.get(key, 0.0)
-        if fails > 3 and lock_sec <= 0 and now - last < 10.0:
+        if (fails == 0 or fails > 3) and lock_sec <= 0 and now - last < 10.0:
             return
         _auth_fail_log_ts[key] = now
     print("[auth-fail] ep=%s user=%r ip=%s fails=%d lock=%ds reason=%s"
@@ -2513,11 +2524,12 @@ def wallet_set(rig, wallet):
 
 # ---------------------------------------------------------------- 上报处理
 
-def rig_auth_check(name, tk, source=""):
+def rig_auth_check(name, tk, source="", allow_rebind=False):
     """矿机接入码校验。返回 None 表示通过。
 
-    口令为空（管理员执行过『重置接入码』）时，允许第一个来报到的客户端
-    用自己的口令重新绑定，解决重装/更换目录后 401 的问题。
+    默认严格校验（allow_rebind=False），禁止任何离线矿机被外部请求直接换码接管，
+    防止攻击者劫持离线矿机 token 后绕过图形验证码爆破 /api/rig_login。
+    管理员点『重置接入码』清空 token 后，请由真实矿机通过 /api/report 上报重新绑定。
     """
     if not name or not tk:
         return "auth failed"
@@ -2526,28 +2538,26 @@ def rig_auth_check(name, tk, source=""):
     if row is None:
         return "auth failed"
     stored = row["token"] or ""
-    if stored and stored != tk:
-        # 长时间没上报 + 接入码变了 → 允许重新绑定。
-        # 典型来源：客户端目录被复制到别的机器、重装系统、换客户端目录，
-        # 这些情况下客户端会生成新接入码，而中控还记着旧的，
-        # 结果是内核下载与上报全部 401、引擎每秒重试，机器永远开不了挖。
-        # 在阈值内仍然严格拒绝（Token 是矿机身份，不能随便被顶替）。
-        try:
-            last = float(row["last_seen"] or 0)
-        except (IndexError, KeyError, TypeError, ValueError):
-            last = 0.0
-        if time.time() - last > REBIND_AFTER_OFFLINE_SEC:
-            with _db_lock:
-                c.execute("UPDATE rigs SET token=?, last_seen=? WHERE name=?",
-                          (tk, time.time(), name))
-                c.commit()
-            add_alert(name, "info", "rig_rebind",
-                      "矿机 %s 离线 %d 分钟后换了接入码，已自动重新绑定"
-                      % (name, int((time.time() - last) / 60)))
-            print("[rig] 自动重新绑定（离线超时换码）：%s" % name, flush=True)
-            return None
+    if stored and not hmac.compare_digest(str(stored), str(tk)):
+        if allow_rebind:
+            try:
+                last = float(row["last_seen"] or 0)
+            except (IndexError, KeyError, TypeError, ValueError):
+                last = 0.0
+            if time.time() - last > REBIND_AFTER_OFFLINE_SEC:
+                with _db_lock:
+                    c.execute("UPDATE rigs SET token=?, last_seen=? WHERE name=?",
+                              (tk, time.time(), name))
+                    c.commit()
+                add_alert(name, "info", "rig_rebind",
+                          "矿机 %s 离线 %d 分钟后换了接入码，已自动重新绑定"
+                          % (name, int((time.time() - last) / 60)))
+                print("[rig] 自动重新绑定（离线超时换码）：%s" % name, flush=True)
+                return None
         return "token mismatch"
     if not stored:
+        if not allow_rebind:
+            return "token unset"
         with _db_lock:
             c.execute("UPDATE rigs SET token=?, last_seen=? WHERE name=?",
                       (tk, time.time(), name))
@@ -3972,6 +3982,12 @@ class Handler(BaseHTTPRequestHandler):
         self._raw_body = None
         return BaseHTTPRequestHandler.parse_request(self)
 
+    def finish(self):
+        try:
+            BaseHTTPRequestHandler.finish(self)
+        finally:
+            close_thread_db()
+
     def _cors_origin(self):
         """按 config.json 的 cors_origins 返回应下发的 Access-Control-Allow-Origin 值。"""
         if "*" in _cors_origins:
@@ -4721,8 +4737,10 @@ class Handler(BaseHTTPRequestHandler):
             tk = self._rig_auth()
             if not rig or not tk:
                 return self._json({"ok": False, "error": "缺少机器标识或接入码"}, 400)
-            err = rig_auth_check(rig, tk, "矿机端登录")
+            err = rig_auth_check(rig, tk, "矿机端登录", allow_rebind=False)
             if err:
+                log_auth_fail("/api/rig_login", str(body.get("username") or ""), self._client_ip(),
+                              reason="bad_rig_token")
                 return self._json({"ok": False, "error": err}, 401)
             username = str(body.get("username") or "").strip()
             pwd = str(body.get("password") or "")
