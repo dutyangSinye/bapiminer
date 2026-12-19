@@ -216,8 +216,12 @@ _db_lock = threading.Lock()
 _admin_token = ""
 _allow_register = True
 _allow_wildcard_command = True
+_allow_set_server = False
 _require_captcha = True
 _cors_origins = ["*"]
+MAX_BODY_BYTES = 1 * 1024 * 1024
+MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+ALLOWED_SERVER_HOSTS = {"bapimine.click", "www.bapimine.click"}
 _blocked_ips = set()    # 注册来源 IP 黑名单（config.json 的 blocked_register_ips）
 _cfg = {}
 _rate_lock = threading.Lock()
@@ -256,7 +260,7 @@ def _parse_cors_origins(val):
 
 
 def _load_config():
-    global _admin_token, _allow_register, _allow_wildcard_command, _require_captcha, _cors_origins, _blocked_ips, _cfg
+    global _admin_token, _allow_register, _allow_wildcard_command, _allow_set_server, _require_captcha, _cors_origins, _blocked_ips, _cfg
     os.makedirs(DATA_DIR, exist_ok=True)
     cfg = {}
     if os.path.isfile(CONFIG_FILE):
@@ -283,10 +287,12 @@ def _load_config():
     _allow_wildcard_command = bool(cfg.get("allow_wildcard_command", True))
     # 图形验证码（默认开启，阻拦登录/注册/未登录改密的自动化撞库与爆破）
     _require_captcha = bool(cfg.get("require_captcha", True))
+    # 远程切换中控地址默认禁用，防止账号/令牌泄露后将矿机重定向到恶意中控
+    _allow_set_server = bool(cfg.get("allow_set_server", False))
     _cors_origins = _parse_cors_origins(cfg.get("cors_origins"))
     _blocked_ips = set(str(x).strip() for x in (cfg.get("blocked_register_ips") or []) if str(x).strip())
-    print("[security] allow_register=%s allow_wildcard_command=%s require_captcha=%s 注册黑名单 IP: %s"
-          % (_allow_register, _allow_wildcard_command, _require_captcha, sorted(_blocked_ips) or "无"))
+    print("[security] allow_register=%s allow_wildcard_command=%s allow_set_server=%s require_captcha=%s 注册黑名单 IP: %s"
+          % (_allow_register, _allow_wildcard_command, _allow_set_server, _require_captcha, sorted(_blocked_ips) or "无"))
 
 
 # ---------------------------------------------------------------- 数据库
@@ -4080,19 +4086,26 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _read_raw_body(self):
-        """读取并缓存请求体。
+    def _read_raw_body(self, max_bytes=None):
+        """读取并缓存请求体（带大小上限，防止恶意超大 Content-Length 耗尽内存）。
 
-        HTTP/1.1 keep-alive 下，若某个 POST 路由没有消费请求体，
-        残留字节会与下一个请求行拼接（如 '{}' + 'POST /x HTTP/1.1'），
-        导致 BaseHTTPRequestHandler 解析出非法 method 并回 501 HTML 错误页。
-        因此请求体必须被完整读取且只读取一次（此处缓存）。
+        返回 bytes；若超限则直接回 413 并返回 None（调用方须立即退出）。
         """
         if getattr(self, "_raw_body", None) is None:
+            limit = max_bytes
+            if limit is None:
+                p = urlparse(self.path).path
+                limit = MAX_MANIFEST_BYTES if p == "/api/signed_manifest" else MAX_BODY_BYTES
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except (TypeError, ValueError):
                 n = 0
+            if n < 0:
+                n = 0
+            if n > limit:
+                self.close_connection = True
+                self._json({"ok": False, "error": "请求体过大"}, 413)
+                return None
             self._raw_body = self.rfile.read(n) if n > 0 else b""
         return self._raw_body
 
@@ -4163,12 +4176,14 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": False, "error": msg}, 401)
 
     def do_OPTIONS(self):
-        self._read_raw_body()
+        if self._read_raw_body() is None:
+            return
         self._send(200, "{}")
 
     def do_GET(self):
         # 同样消费可能存在的请求体，避免 keep-alive 连接串包
-        self._read_raw_body()
+        if self._read_raw_body() is None:
+            return
         u = urlparse(self.path)
         p, q = u.path, parse_qs(u.query)
         if p == "/api/poll":
@@ -4219,7 +4234,10 @@ class Handler(BaseHTTPRequestHandler):
             rig = (q.get("rig") or [""])[0]
             if not rig_visible(auth, rig):
                 return self._json({"ok": False, "error": "无权查看该矿机"}, 403)
-            hours = min(168, max(1, int((q.get("hours") or ["24"])[0])))
+            try:
+                hours = min(168, max(1, int((q.get("hours") or ["24"])[0])))
+            except (TypeError, ValueError):
+                hours = 24
             return self._json(history_payload(rig, hours))
 
         if p == "/api/alerts":
@@ -4257,7 +4275,10 @@ class Handler(BaseHTTPRequestHandler):
             auth = self._auth()
             if not auth:
                 return self._deny()
-            days = min(90, max(1, int((q.get("days") or ["30"])[0])))
+            try:
+                days = min(90, max(1, int((q.get("days") or ["30"])[0])))
+            except (TypeError, ValueError):
+                days = 30
             return self._json(daily_payload(days, auth))
 
         if p == "/api/kernels":
@@ -4561,7 +4582,8 @@ class Handler(BaseHTTPRequestHandler):
         # ★ 统一消费请求体：keep-alive 连接上若残留未读字节，
         #   会与下一个请求行拼接，产生非法 method 并回 501 HTML。
         #   这里先把 body 读进缓存，各路由再用 _read_json() 取（只解析一次）。
-        self._read_raw_body()
+        if self._read_raw_body() is None:
+            return
 
         if p == "/api/signed_manifest":
             # 管理员上传已签名清单（本地签发工具用）。只做结构校验：
@@ -4886,15 +4908,21 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/cmd_result":
             body = self._read_json()
-            err = rig_auth_check(str(body.get("rig") or ""), self._rig_auth(), "命令回执")
+            if "__error__" in body:
+                return self._json({"ok": False, "error": body["__error__"]}, 400)
+            rig_name = str(body.get("rig") or "")
+            err = rig_auth_check(rig_name, self._rig_auth(), "命令回执")
             if err:
                 return self._json({"ok": False, "error": err}, 401)
             c = db()
             with _db_lock:
-                c.execute("UPDATE commands SET status=?, finished=?, result=? WHERE id=?",
-                          ("done" if body.get("ok") else "failed", time.time(),
-                           str(body.get("result") or "")[:8000], body.get("id")))   # 日志类回执需要更长
+                cur = c.execute(
+                    "UPDATE commands SET status=?, finished=?, result=? WHERE id=? AND rig=?",
+                    ("done" if body.get("ok") else "failed", time.time(),
+                     str(body.get("result") or "")[:8000], body.get("id"), rig_name))
                 c.commit()
+            if cur.rowcount == 0:
+                return self._json({"ok": False, "error": "command not found"}, 404)
             return self._json({"ok": True})
 
         if p == "/api/rig_reset_token":
@@ -4984,10 +5012,13 @@ class Handler(BaseHTTPRequestHandler):
                            "set_display_name", "set_server"}:
                 return self._json({"ok": False, "error": "未知命令: %s" % cmd}, 400)
             if cmd == "set_server":
+                if not _allow_set_server:
+                    return self._json({"ok": False, "error": "已禁用远程修改中控地址"}, 403)
                 srv = str(arg.get("server") or "").strip().rstrip("/")
-                if not (srv.startswith("http://") or srv.startswith("https://")):
+                su = urlparse(srv)
+                if su.scheme != "https" or (su.hostname or "").lower() not in ALLOWED_SERVER_HOSTS:
                     return self._json({"ok": False,
-                                       "error": "中控地址必须以 http:// 或 https:// 开头"}, 400)
+                                       "error": "仅允许切换到受信任的官方 HTTPS 中控地址"}, 400)
             elif cmd == "set_pool":
                 purl = str(arg.get("pool_url") or "").strip()
                 if not valid_pool_url(purl):

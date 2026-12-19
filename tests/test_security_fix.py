@@ -611,6 +611,48 @@ def test_captcha_and_bruteforce_hardening():
             assert getattr(S._conn_local, "c", None) is not None
             S.close_thread_db()
             assert getattr(S._conn_local, "c", None) is None
+
+            # 2i. /api/cmd_result IDOR 拦截：rig-A 不能篡改 rig-B 的命令回执
+            S.db().execute(
+                "INSERT INTO commands(rig,cmd,arg,created) VALUES(?,?,?,?)",
+                ("cap-offline-rig", "restart_miner", "{}", time.time()),
+            )
+            cmd_id = S.db().execute("SELECT last_insert_rowid()").fetchone()[0]
+            S.db().commit()
+            st_idor, _h, _bi = _http(
+                base, "POST", "/api/cmd_result",
+                headers={"X-Rig-Token": "tok-cap-1"},
+                body={"rig": "cap-rig-1", "id": cmd_id, "ok": True, "result": "spoofed"},
+            )
+            assert st_idor == 404, st_idor
+            assert S.db().execute("SELECT status FROM commands WHERE id=?", (cmd_id,)).fetchone()[0] == "pending"
+
+            # 2j. set_server 默认禁用（403）
+            st_ss, _h, _bs = _http(
+                base, "POST", "/api/command",
+                headers={"X-Admin-Token": token},
+                body={"rig": "cap-rig-1", "cmd": "set_server", "arg": {"server": "https://evil.example"}},
+            )
+            assert st_ss == 403, st_ss
+
+            # 2k. /api/history 与 /api/daily 非法整数参数不再 500
+            st_h, _h, _bh = _http(base, "GET", "/api/history?rig=cap-rig-1&hours=abc",
+                                  headers={"X-Admin-Token": token})
+            st_d, _h, _bd = _http(base, "GET", "/api/daily?days=notanint",
+                                  headers={"X-Admin-Token": token})
+            assert st_h == 200 and st_d == 200, (st_h, st_d)
+
+            # 2l. 超大请求体返回 413
+            import http.client
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.putrequest("POST", "/api/auth/login")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(S.MAX_BODY_BYTES + 10))
+            conn.endheaders()
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            assert resp.status == 413, resp.status
         finally:
             httpd.shutdown()
             httpd.server_close()
