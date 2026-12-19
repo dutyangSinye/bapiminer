@@ -305,8 +305,8 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 }
 
 /* ---------- 标题区 ---------- */
-.hero{padding:24px 0 4px;display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap}
-.hero h1{font-size:24px;font-weight:780;letter-spacing:-.025em;text-wrap:balance}
+.hero{padding:16px 0 2px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.hero h1{font-size:21px;font-weight:760;letter-spacing:-.025em;text-wrap:balance}
 .hero .chips{display:flex;gap:7px;margin-left:auto;flex-wrap:wrap}
 .chip{font-size:11.5px;color:var(--text-2);background:var(--card);border:1px solid var(--line);
   border-radius:999px;padding:5px 11px;box-shadow:var(--shadow-sm)}
@@ -905,43 +905,42 @@ footer .notes-body{text-align:left;padding:0 4px}
 <div class="wrap">
   <div id="authCard" class="card" style="display:none">
     <h2><svg class="svg-ic" style="width:19px;height:19px;color:var(--brand)" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>登录群控</h2>
-    <p id="authDesc">登录后只显示你名下的矿机</p>
     <div class="tabs">
       <button class="btn mini on" id="tabLogin" onclick="switchAuth('login')">登录</button>
       <button class="btn mini" id="tabReg" onclick="switchAuth('reg')">注册</button>
     </div>
     <input id="userInput" type="text" placeholder="用户名" autocomplete="username">
-    <input id="passInput" type="password" placeholder="密码（至少 6 位）" autocomplete="current-password">
+    <input id="passInput" type="password" placeholder="密码" autocomplete="current-password">
     <input id="pass2Input" type="password" placeholder="确认密码" autocomplete="new-password"
            style="display:none">
     <div id="authCaptchaWrap" class="captcha-row">
-      <input id="authCaptchaInput" type="text" maxlength="5" placeholder="图形验证码"
+      <input id="authCaptchaInput" type="text" maxlength="5" placeholder="验证码"
              autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="图形验证码">
-      <img id="authCaptchaImg" class="captcha-img" alt="图形验证码" title="点击刷新验证码" onclick="loadCaptcha('auth')">
-      <button class="btn mini captcha-refresh" type="button" onclick="loadCaptcha('auth')" title="换一张验证码" aria-label="换一张验证码">↻</button>
+      <img id="authCaptchaImg" class="captcha-img" alt="图形验证码" title="点击刷新" onclick="loadCaptcha('auth')">
+      <button class="btn mini captcha-refresh" type="button" onclick="loadCaptcha('auth')" title="换一张" aria-label="刷新验证码">↻</button>
     </div>
     <button class="btn primary" style="width:100%" id="authGo" onclick="doAuth()">登录</button>
     <div id="authMsg" class="hint" style="margin-top:10px"></div>
     <details style="margin-top:14px">
-      <summary style="cursor:pointer;color:var(--muted);font-size:12px">管理员逃生通道（admin_token）</summary>
+      <summary style="cursor:pointer;color:var(--muted);font-size:12px">管理员口令</summary>
       <input id="tokenInput" type="password" placeholder="admin_token" style="margin-top:8px">
-      <button class="btn" style="width:100%" onclick="saveToken()">使用管理员口令进入</button>
+      <button class="btn" style="width:100%" onclick="saveToken()">口令登录</button>
     </details>
   </div>
 
   <div id="pwdCard" class="card" style="display:none">
     <h2><svg class="svg-ic" style="width:19px;height:19px;color:var(--brand)" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>修改初始密码</h2>
-    <p id="pwdDesc" class="hint">首次登录，请先设置新密码</p>
-    <input id="pwdOld" type="password" placeholder="当前（初始）密码" autocomplete="current-password">
-    <input id="pwdNew" type="password" placeholder="新密码（至少 6 位）" autocomplete="new-password">
+    <p id="pwdDesc" class="hint">请设置新密码</p>
+    <input id="pwdOld" type="password" placeholder="初始密码" autocomplete="current-password">
+    <input id="pwdNew" type="password" placeholder="新密码" autocomplete="new-password">
     <input id="pwdNew2" type="password" placeholder="确认新密码" autocomplete="new-password">
     <div id="pwdCaptchaWrap" class="captcha-row">
-      <input id="pwdCaptchaInput" type="text" maxlength="5" placeholder="图形验证码"
+      <input id="pwdCaptchaInput" type="text" maxlength="5" placeholder="验证码"
              autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="图形验证码">
-      <img id="pwdCaptchaImg" class="captcha-img" alt="图形验证码" title="点击刷新验证码" onclick="loadCaptcha('pwd')">
-      <button class="btn mini captcha-refresh" type="button" onclick="loadCaptcha('pwd')" title="换一张验证码" aria-label="换一张验证码">↻</button>
+      <img id="pwdCaptchaImg" class="captcha-img" alt="图形验证码" title="点击刷新" onclick="loadCaptcha('pwd')">
+      <button class="btn mini captcha-refresh" type="button" onclick="loadCaptcha('pwd')" title="换一张" aria-label="刷新验证码">↻</button>
     </div>
-    <button class="btn primary" style="width:100%" id="pwdGo" onclick="submitPwdChange()">设置新密码并进入</button>
+    <button class="btn primary" style="width:100%" id="pwdGo" onclick="submitPwdChange()">保存密码</button>
     <div id="pwdMsg" class="hint" style="margin-top:10px"></div>
   </div>
 
@@ -950,15 +949,15 @@ footer .notes-body{text-align:left;padding:0 4px}
     <div class="modal-card">
       <div class="modal-hd">
         <h3 id="pwdModalTitle"><svg class="svg-ic" style="color:var(--brand)" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>修改密码</h3>
-        <button class="btn ghost mini" type="button" onclick="closePwdModal()" aria-label="关闭">✕</button>
+        <button class="btn ghost mini" type="button" onclick="closePwdModal()" aria-label="关闭弹窗">✕</button>
       </div>
-      <p class="hint">为账号 <b id="pwdWho">—</b> 设置新密码</p>
+      <p class="hint">账号 <b id="pwdWho">—</b></p>
       <input id="mpOld" type="password" placeholder="当前密码" autocomplete="current-password">
-      <input id="mpNew" type="password" placeholder="新密码（至少 6 位）" autocomplete="new-password">
+      <input id="mpNew" type="password" placeholder="新密码" autocomplete="new-password">
       <input id="mpNew2" type="password" placeholder="确认新密码" autocomplete="new-password">
       <div style="display:flex;gap:8px;margin-top:4px">
         <button class="btn" style="flex:1" onclick="closePwdModal()">取消</button>
-        <button class="btn primary" style="flex:1" id="mpGo" onclick="submitMyPwdChange()">确认修改</button>
+        <button class="btn primary" style="flex:1" id="mpGo" onclick="submitMyPwdChange()">保存</button>
       </div>
       <div id="mpMsg" class="hint" style="margin-top:10px"></div>
     </div>
@@ -969,11 +968,7 @@ footer .notes-body{text-align:left;padding:0 4px}
 
     <div class="hero">
       <div>
-        <h1>矿机状态总览</h1>
-      </div>
-      <div class="chips">
-        <span class="chip">毛收益 <b>PRL pearlhash</b></span>
-        <span class="chip">费率口径 <b>含矿池/dev fee 前</b></span>
+        <h1>矿机总览</h1>
       </div>
     </div>
 
@@ -993,26 +988,26 @@ footer .notes-body{text-align:left;padding:0 4px}
       <div class="kpi g"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>总算力</div><div class="v" id="k2">—</div><div class="m" id="k2m">&nbsp;</div></div>
       <div class="kpi v"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5m-3-9V2m6 6V2M5 8h14v3a7 7 0 0 1-14 0V8z"/></svg></span>总功耗</div><div class="v" id="k3">—</div><div class="m" id="k3m">&nbsp;</div></div>
       <div class="kpi d"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M14.8 9A2 2 0 0 0 13 8h-2a2 2 0 1 0 0 4h2a2 2 0 1 1 0 4h-2a2 2 0 0 1-1.8-1M12 6v2m0 8v2"/></svg></span>预计日收益</div><div class="v" id="k4">—</div><div class="m" id="k4m">&nbsp;</div></div>
-      <div class="kpi d"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg></span>矿池未支付</div><div class="v" id="kw">—</div><div class="m" id="kwm">矿池钱包真实余额</div></div>
-      <div class="kpi"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 5h3M1 9h3m-3 5h3"/></svg></span>GPU / 状态</div><div class="v" id="k8">—</div><div class="m" id="k8m">工作中 / 待机 / 离线</div></div>
+      <div class="kpi d"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg></span>矿池未支付</div><div class="v" id="kw">—</div><div class="m" id="kwm">&nbsp;</div></div>
+      <div class="kpi"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 5h3M1 9h3m-3 5h3"/></svg></span>GPU 状态</div><div class="v" id="k8">—</div><div class="m" id="k8m">&nbsp;</div></div>
     </div>
 
     <div class="kpis kb">
-      <div class="kpi d"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18M7 6h1v4"/><path d="m16.71 13.88.7.71-2.82 2.82"/></svg></span>今日实际收入</div><div class="v" id="kt">—</div><div class="m" id="ktm">矿池钱包今日挖矿收益（币数）</div></div>
-      <div class="kpi d"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 16v-4m5 4V8m5 8v-6"/></svg></span>近 30 天实收</div><div class="v" id="k7">—</div><div class="m" id="k7m">矿池真实打款合计</div></div>
+      <div class="kpi d"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18M7 6h1v4"/><path d="m16.71 13.88.7.71-2.82 2.82"/></svg></span>今日实收</div><div class="v" id="kt">—</div><div class="m" id="ktm">&nbsp;</div></div>
+      <div class="kpi d"><div class="k"><span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 16v-4m5 4V8m5 8v-6"/></svg></span>近 30 天实收</div><div class="v" id="k7">—</div><div class="m" id="k7m">&nbsp;</div></div>
     </div>
 
     <div class="coin30-card" id="coin30Box">
       <div class="coin30-hd">
         <span class="ic"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg></span>
-        <b>近 30 天每日获币与算力趋势</b>
+        <b>近 30 天获币与算力</b>
         <span class="sub" id="coin30Unit">PRL · TH/s</span>
         <span class="coin30-legend" aria-hidden="true">
-          <span class="lg"><span class="sw bar"></span>日获币</span>
+          <span class="lg"><span class="sw bar"></span>实得</span>
           <span class="lg"><span class="sw today"></span>今日</span>
-          <span class="lg"><span class="sw est"></span>本日应得</span>
-          <span class="lg"><span class="sw hr"></span>日均算力</span>
-          <span class="lg"><span class="sw avg"></span>日均获币</span>
+          <span class="lg"><span class="sw est"></span>应得</span>
+          <span class="lg"><span class="sw hr"></span>算力</span>
+          <span class="lg"><span class="sw avg"></span>日均</span>
         </span>
         <div class="coin30-stats" id="coin30Stats">加载中…</div>
       </div>
@@ -1023,15 +1018,15 @@ footer .notes-body{text-align:left;padding:0 4px}
     </div>
 
     <div class="toolbar">
-      <input id="q" placeholder="搜索矿工名…" aria-label="搜索矿工名" oninput="render()">
+      <input id="q" placeholder="搜索矿机…" aria-label="搜索矿机" oninput="render()">
       <select id="fKernel" aria-label="按内核筛选" onchange="render()"><option value="">全部内核</option></select>
       <select id="fPool" aria-label="按矿池筛选" onchange="render()"><option value="">全部矿池</option></select>
-      <label class="chk" title="只显示当前在线的矿机"><input type="checkbox" id="fOnline" onchange="setOnlyOnline(this.checked)">只看在线</label>
-          <label class="chk"><input type="checkbox" id="fOffline" onchange="setOnlyOffline(this.checked)">只看离线</label>
-      <label class="chk" title="折叠离线超 2 小时的矿机"><input type="checkbox" id="fShowAllOff" onchange="setShowAllOff(this.checked)">显示全部离线</label>
-      <label class="chk" title="按钱包地址聚合"><input type="checkbox" id="fGroup" onchange="render()">按钱包分组</label>
-          <button class="btn mini" type="button" onclick="openWalletTx()" title="按钱包查看链上打款/转账明细（最近 50 笔）"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>钱包交易</button>
-      <label class="chk" title="只显示主信息，收起明细"><input type="checkbox" id="fCompact" onchange="setCompact(this.checked)">精简卡片</label>
+      <label class="chk"><input type="checkbox" id="fOnline" onchange="setOnlyOnline(this.checked)">仅在线</label>
+          <label class="chk"><input type="checkbox" id="fOffline" onchange="setOnlyOffline(this.checked)">仅离线</label>
+      <label class="chk" title="展开离线超过 2 小时的矿机"><input type="checkbox" id="fShowAllOff" onchange="setShowAllOff(this.checked)">含离线</label>
+      <label class="chk"><input type="checkbox" id="fGroup" onchange="render()">按钱包分组</label>
+          <button class="btn mini" type="button" onclick="openWalletTx()"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>交易</button>
+      <label class="chk"><input type="checkbox" id="fCompact" onchange="setCompact(this.checked)">精简</label>
       <span class="sep"></span>
       <button class="btn mini" type="button" onclick="selAll(1)">全选</button>
       <button class="btn mini" type="button" onclick="selAll(0)">全不选</button>
@@ -1050,35 +1045,35 @@ footer .notes-body{text-align:left;padding:0 4px}
     <div class="sec-hd"><h2>矿机列表</h2><span class="tag" id="rigCount">—</span><span class="line"></span></div>
     <div id="offFoldTip" style="display:none"></div>
     <div class="rigs" id="rigs"></div>
-    <div class="empty" id="empty" style="display:none">还没有矿机接入 —— 把 agent 目录拷到矿机、改好 config.json 跑起来即可</div>
+    <div class="empty" id="empty" style="display:none">暂无矿机接入</div>
 
-    <div class="alerts" id="userMgmt" style="display:none">
-      <h3 onclick="toggleBox('userMgmt')"><svg class="svg-ic" style="color:var(--blue)" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>用户管理 <span class="tag">仅管理员</span>
+    <div class="alerts collapsed" id="userMgmt" style="display:none">
+      <h3 onclick="toggleBox('userMgmt')"><svg class="svg-ic" style="color:var(--blue)" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>用户管理
         <label class="chk" style="margin-left:10px;font-weight:400"
-               onclick="event.stopPropagation()" title="默认只列有矿机、且 5 天内登录过的账号">
-          <input type="checkbox" id="fUsersAll" onchange="setUsersAll(this.checked)">显示全部
+               onclick="event.stopPropagation()">
+          <input type="checkbox" id="fUsersAll" onchange="setUsersAll(this.checked)">全部
         </label>
-        <span class="fold" id="userFold">收起</span></h3>
+        <span class="fold" id="userFold">展开</span></h3>
       <div class="al-body"><div id="userList"></div></div>
     </div>
 
-    <div class="alerts" id="dlBox" style="display:none">
+    <div class="alerts collapsed" id="dlBox" style="display:none">
       <h3 onclick="toggleBox('dlBox')"><svg class="svg-ic" style="color:var(--brand)" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>客户端下载 <span class="tag" id="dlHint">—</span>
-        <span class="fold" id="dlFold">收起</span></h3>
+        <span class="fold" id="dlFold">展开</span></h3>
       <div class="al-body"><div class="dl-grid" id="dlList"></div></div>
     </div>
 
-    <div class="alerts" id="kernelBox" style="display:none">
+    <div class="alerts collapsed" id="kernelBox" style="display:none">
       <h3 onclick="toggleBox('kernelBox')"><svg class="svg-ic" style="color:var(--purple)" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 5h3M1 9h3m-3 5h3"/></svg>挖矿内核 <span class="tag" id="kernelChecked"></span>
-        <span class="fold" id="kernelFold">收起</span></h3>
+        <span class="fold" id="kernelFold">展开</span></h3>
       <div class="al-body">
-        <div style="margin-bottom:9px"><button class="btn mini" type="button" onclick="checkKernels();event.stopPropagation()"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>检查最新版</button></div>
+        <div style="margin-bottom:9px"><button class="btn mini" type="button" onclick="checkKernels();event.stopPropagation()"><svg class="svg-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>检查更新</button></div>
         <div id="kernelList"></div>
       </div>
     </div>
 
-    <div class="alerts" id="dailyBox" style="display:none">
-      <h3 onclick="toggleBox('dailyBox')"><svg class="svg-ic" style="color:var(--blue)" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>按天明细（按矿机/矿池估算）<span class="fold" id="dailyFold">收起</span></h3>
+    <div class="alerts collapsed" id="dailyBox" style="display:none">
+      <h3 onclick="toggleBox('dailyBox')"><svg class="svg-ic" style="color:var(--blue)" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>按天明细<span class="fold" id="dailyFold">展开</span></h3>
       <div class="al-body"><div id="dailyList"></div></div>
     </div>
 
@@ -1112,7 +1107,7 @@ footer .notes-body{text-align:left;padding:0 4px}
       </div>
     </div>
     <div class="cfg-ft">
-      <span class="cfg-hint">≤30 秒内下发，约 1 分钟恢复挖矿</span>
+      <span class="cfg-hint">约 1 分钟生效</span>
       <button class="btn primary" id="cfgSubmit" type="button" onclick="submitCfg()">下发</button>
     </div>
   </div>
@@ -1134,12 +1129,11 @@ footer .notes-body{text-align:left;padding:0 4px}
 
 <footer>
   <details>
-    <summary>口径与规则说明</summary>
+    <summary>口径说明</summary>
     <div class="notes-body">
-      告警规则：掉线（150 秒无心跳）· 算力较 1 小时均值降 25% · GPU ≥ 83C<br>
-      日收益估算 = <b>算力 × 每算力收益(USDT/TH/s/天) × 实时汇率</b>，含矿池/dev fee 前毛收益<br>每算力收益取自 <b>vminers.com PRL 实测榜</b>（55 个型号的 USDT 日收益 ÷ 该型号算力，按算力加权），每 10 分钟刷新一次，抓取结果落盘，重启或抓取失败时沿用上一次数据并在卡片上标注时间<br>说明：榜单是美元口径，按当时的币价折算；币价变动后它会滞后，想要实时币价口径可切到「近 7 天实收反推」（PRL/TH/天 × 实时币价）<br>
-      实收/未支付余额/打款记录来自矿池 API（Kryptex Pool）真实数据；矿池攒满起付线（1 PRL）批量打款，实收按到账日计，晚于实际挖矿日<br>
-      今日实际收入 = 矿池奖励曲线（reward-chart）当日收益，按北京时间汇总；与「实收」的区别：实收是攒满起付线后的批量打款到账，今日实际收入是当天真实挖矿收益（币数）
+      告警：150 秒无心跳掉线 · 算力骤降 25% · GPU ≥ 83°C<br>
+      估算日收益：算力 × 每算力收益 × 汇率（毛收益，每 10 分钟更新）<br>
+      今日实收：矿池当日收益（北京时间）；近 30 天实收：矿池实际打款合计
     </div>
   </details>
 </footer>
@@ -1636,14 +1630,14 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
   };
 
   if (!hasWallet && !hasAnyRaw && !Object.keys(fallbackThs).length) {
-    statsEl.innerHTML = '<span class="coin30-stat">暂无钱包数据</span>';
-    chartEl.innerHTML = '<div class="coin30-empty">等待矿机上报钱包地址与算力后自动绘制近 30 天融合趋势</div>';
+    statsEl.innerHTML = '<span class="coin30-stat">暂无数据</span>';
+    chartEl.innerHTML = '<div class="coin30-empty">暂无钱包与算力数据</div>';
     _coin30State = null;
     return;
   }
 
   if (walletPending && !hasAnyRaw && !Object.keys(fallbackThs).length) {
-    statsEl.innerHTML = '<span class="coin30-stat">链上数据同步中…</span>';
+    statsEl.innerHTML = '<span class="coin30-stat">同步中…</span>';
     const bars = Array.from({ length: 30 }, (_, i) => {
       const h = 24 + ((i * 19) % 62);
       return `<span style="height:${h}%;animation-delay:${(i % 8) * 90}ms"></span>`;
@@ -1711,20 +1705,20 @@ function renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending)
   const peakLabel = maxIdx >= 0 && maxVal > 0 ? ` (${series[maxIdx].day.slice(5)})` : '';
   const sumCny = cnyRate > 0 && sum30 > 0 ? `<span class="sub-cny">≈ ¥${num(sum30 * cnyRate, 0)}</span>` : '';
   const estStat = (hasEst && todayEst > 0)
-    ? `<span class="coin30-stat est" title="按当前全网收益率 × 今日平均算力估算的全天应得币数（悬停今日柱可查看截至当前折算）">今日应得 <b>${num(todayEst, 4)}</b></span>`
+    ? `<span class="coin30-stat est" title="按当前收益率 × 今日均算力估算">应得 <b>${num(todayEst, 4)}</b></span>`
     : '';
   const hrStat = hasThs
-    ? `<span class="coin30-stat hr" title="有算力采样的 ${thsDays} 天日均总算力">日均算力 <b>${num(avgThs, 1)}</b> TH/s</span>`
+    ? `<span class="coin30-stat hr" title="有采样 ${thsDays} 天日均总算力">均算力 <b>${num(avgThs, 1)}</b> TH/s</span>`
     : '';
   statsEl.innerHTML =
-    `<span class="coin30-stat hi">30天合计 <b>${num(sum30, 4)}</b> ${esc(coinUnit)}${sumCny}</span>` +
+    `<span class="coin30-stat hi">合计 <b>${num(sum30, 4)}</b> ${esc(coinUnit)}${sumCny}</span>` +
     estStat +
-    `<span class="coin30-stat">日均获币 <b>${num(avg30, 4)}</b></span>` +
+    `<span class="coin30-stat">日均 <b>${num(avg30, 4)}</b></span>` +
     `<span class="coin30-stat">最高 <b>${num(maxVal, 4)}</b>${esc(peakLabel)}</span>` +
     hrStat;
 
   if (yPeak <= 0 && !hasThs) {
-    chartEl.innerHTML = '<div class="coin30-empty">近 30 天暂无链上获币与算力记录（矿池收益同步完成后将自动展示趋势）</div>';
+    chartEl.innerHTML = '<div class="coin30-empty">近 30 天暂无记录</div>';
     _coin30State = null;
     return;
   }
@@ -2234,9 +2228,9 @@ function rigCard(r) {
   // 点击项时先关菜单再执行动作：避免菜单关闭时的「归还焦点」与动作的确认框抢焦点。
   const moreMenu = `
       <div class="rig-menu" id="rm-${esc(r.name)}" hidden>
-        <button class="rig-menu-item danger" onclick="closeRigMenu(false);restart('${nmJs}')"><i>${icRe}</i><b>重启矿机</b><span>立刻重启该机上的挖矿进程</span></button>
-        <button class="rig-menu-item" onclick="closeRigMenu(false);resetToken('${nmJs}')"><i>${icKey}</i><b>重置客户端密钥</b><span>重装或更换客户端后报 401 时使用</span></button>
-        <button class="rig-menu-item" onclick="closeRigMenu(false);openCfg('${nmJs}')"><i>${icCfg}</i><b>配置矿池 / 内核</b><span>更换矿池或切换挖矿内核</span></button>
+        <button class="rig-menu-item danger" onclick="closeRigMenu(false);restart('${nmJs}')"><i>${icRe}</i><b>重启矿机</b><span>重启挖矿进程</span></button>
+        <button class="rig-menu-item" onclick="closeRigMenu(false);resetToken('${nmJs}')"><i>${icKey}</i><b>重置客户端密钥</b><span>报 401 时重置</span></button>
+        <button class="rig-menu-item" onclick="closeRigMenu(false);openCfg('${nmJs}')"><i>${icCfg}</i><b>配置矿池 / 内核</b><span>切换矿池或内核</span></button>
       </div>`;
 
   return `<div class="rig ${on ? '' : 'offline'} ${compact ? 'mini' : ''}">
@@ -2274,7 +2268,7 @@ function rigCard(r) {
         ${(s.model || gm) ? `<div class="sum-sub" title="${s.model ? esc(s.model) : ''}">${[
           s.model ? esc(s.model).replace('NVIDIA GeForce ', '') : '',
           gm ? '⏸ 让卡中' + (s.game_proc ? '（' + esc(s.game_proc) + '）' : '')
-             : (r.remote_stop ? '⏹ 已停止（中控）' : '')
+             : (r.remote_stop ? '⏹ 已停止' : '')
         ].filter(Boolean).join(' · ')}</div>` : ''}
       </div>
       <div class="sum-tags">${incomeChip}${walletChip}</div>
@@ -2282,7 +2276,7 @@ function rigCard(r) {
     <div class="rig-detail" data-rig-detail="${nm}" ${compact && !expanded ? 'hidden' : ''}>
       <div class="rig-tags">
         ${gm ? '<span class="tag gm">' + icGame + '游戏模式</span>' : ''}
-        ${r.remote_stop && !gm ? '<span class="tag err">⏹ 中控已停止</span>' : ''}
+        ${r.remote_stop && !gm ? '<span class="tag err">⏹ 已停止</span>' : ''}
         <span class="tag miner ${mAlive ? '' : 'dead'}">${esc(m0.type || 'miner')} ${mAlive ? '' : '✕ 未响应'}</span>
         ${kernelTag(r)}${clientVerTag(r)}${conflictTag}
       </div>
@@ -2559,18 +2553,20 @@ function render() {
     if (b) _pb.add(b);
   });
   const _pl = [..._pb];
-  $('k2m').textContent = 'PRL ' + (_pl.length === 0 ? '实测'
-    : _pl.length === 1 ? poolBrandLabel(_pl[0]) + ' 实测'
-      : `${_pl.length} 池实测`);
+  $('k2m').textContent = _pl.length === 0 ? 'PRL 实测'
+    : _pl.length === 1 ? poolBrandLabel(_pl[0])
+      : `${_pl.length} 池合计`;
   $('k3').innerHTML = `${num(t.power / 1000, 2)}<small>kW</small>`;
-  $('k3m').textContent = 'GPU 板功耗合计';
+  $('k3m').textContent = 'GPU 合计';
   $('k4').innerHTML = t.income ? `¥${num(t.income, 0)}` : '—';
   $('k4m').textContent = t.income
     ? (t.rate_source === 'vminers'
-        ? `vminers 榜均价 ${t.rate_avg_usdt || '—'} USDT/TH/s · 汇率 ${(t.cny_rate || 0).toFixed(2)}`
-          + (t.rate_age != null ? ` · 数据 ${t.rate_age < 90 ? '刚更新' : Math.round(t.rate_age / 60) + ' 分钟前'}` : '')
-        : `每算力 ${t.rate_prl_ths || '—'} PRL/TH/天 × 币价 ${t.prl_usd || '—'} · 汇率 ${(t.cny_rate || 0).toFixed(2)}`)
-    : '等待收益数据同步';
+        ? `均价 ${t.rate_avg_usdt || '—'} USDT · 汇率 ${(t.cny_rate || 0).toFixed(2)}`
+        : `${t.rate_prl_ths || '—'} PRL/TH · 币价 ${t.prl_usd || '—'}`)
+    : '同步中…';
+  $('k4m').title = t.income && t.rate_source === 'vminers' && t.rate_age != null
+    ? `vminers 榜均价 ${t.rate_avg_usdt || '—'} USDT/TH/s · ${t.rate_age < 90 ? '刚更新' : Math.round(t.rate_age / 60) + ' 分钟前'}`
+    : '';
 
   // ---- 矿池钱包真实余额（同一钱包被多台矿机共用只计一次）
   const WM = f.rigs.map(r => r.wallet).filter(Boolean);
@@ -2595,8 +2591,8 @@ function render() {
       const brands = [...new Set(uniq.map(w => w.pool_brand).filter(Boolean))];
       $('kw').innerHTML = noApiAll ? '不可查' : '—';
       $('kwm').textContent = noApiAll
-        ? `${brands.join('、') || '该池'} 无公开余额接口 · 收益自动打进钱包，明细看下方「实际收入」`
-        : '正在拉取链上数据…';
+        ? `${brands.join('、') || '该池'} 不支持余额查询`
+        : '同步中…';
       $('kwm').title = $('kwm').textContent;
     } else {
       const tot = ready.reduce((s, w) => s + (w.total || 0), 0);
@@ -2612,17 +2608,17 @@ function render() {
         : (wp[p].unpaid_supported === false ? `${wp[p].name}不可查` : null)
       ).filter(Boolean);
       const fullKw = `已确认 ${num(cf, 4)} · 待成熟 ${num(uc, 4)}`
-        + (pend ? ` · ${pend} 个钱包拉取中` : '')
+        + (pend ? ` · ${pend} 拉取中` : '')
         + (up.length ? ` · ${up.join(' / ')}` : '');
       const showPools = up.length > 1 || up.some(s => s.includes('不可查'));
       $('kwm').textContent = `已确认 ${num(cf, 4)} · 待成熟 ${num(uc, 4)}`
-        + (pend ? ` · ${pend} 个钱包拉取中` : '')
+        + (pend ? ` · ${pend} 拉取中` : '')
         + (showPools ? ` · ${up.join(' / ')}` : '');
       $('kwm').title = fullKw;
     }
   } else {
     $('kw').innerHTML = '—';
-    $('kwm').textContent = '等待矿机上报钱包地址';
+    $('kwm').textContent = '未配置钱包';
     $('kwm').title = '';
   }
 
@@ -2643,10 +2639,10 @@ function render() {
       $(im).textContent = `实收 ${pcny(paid)}`;
     } else if (est > 0) {
       $(id).innerHTML = `≈ ¥${num(est, 0)}`;
-      $(im).textContent = '暂无打款 · 按算力估算（攒满起付线才打款）';
+      $(im).textContent = '暂无打款 · 算力估算';
     } else {
       $(id).innerHTML = '—';
-      $(im).textContent = '暂无收益数据';
+      $(im).textContent = '暂无数据';
     }
   };
   realCard('k7', 'k7m', P.d30 || 0, sumN(30));
@@ -2660,11 +2656,10 @@ function render() {
   const td = D.find(d => d.day === today);
   if (!hasWallet) {
     $('kt').innerHTML = '—';
-    $('ktm').textContent = '等待矿机上报钱包地址';
+    $('ktm').textContent = '未配置钱包';
   } else if (walletPending && !(R.today || 0) > 0 && !hasReward) {
-    // 钱包早就上报了，只是群控首轮还没拉完链上数据——别说成「等待上报」
     $('kt').innerHTML = '—';
-    $('ktm').textContent = '正在拉取链上数据…';
+    $('ktm').textContent = '同步中…';
   } else if ((R.today || 0) > 0) {
     $('kt').innerHTML = `${num(R.today, 4)}<small>${esc(rcoin)}</small>`;
     // 分池拆分（对齐 vminers 的 Kryptex/PearlHash/其它 口径）：多池时才显示
@@ -2676,12 +2671,10 @@ function render() {
       + (parts.length > 1 ? `（${parts.join(' + ')}）` : '');
   } else if (td && td.cny > 0) {
     $('kt').innerHTML = `≈ ¥${num(td.cny, 0)}`;
-    $('ktm').textContent = hasReward
-      ? '矿池今日暂无收益记录 · 按算力估算（攒满起付线才打款）'
-      : '矿池收益曲线拉取失败 · 按算力估算';
+    $('ktm').textContent = hasReward ? '暂无今日记录 · 算力估算' : '拉取失败 · 算力估算';
   } else {
     $('kt').innerHTML = '—';
-    $('ktm').textContent = hasReward ? '今日暂无收益数据' : '矿池收益曲线拉取失败';
+    $('ktm').textContent = hasReward ? '暂无数据' : '拉取失败';
   }
 
   renderCoin30Chart(t, D, today, rcoin, PU, RC, hasWallet, walletPending);
@@ -2741,8 +2734,8 @@ function render() {
       tip.style.display = 'block';
       tip.innerHTML = `<div class="fold-tip">
         <span class="ic">⏸</span>
-        <span>已折叠 <b>${hiddenOff}</b> 台离线超过 2 小时的矿机（数据仍保留在后台，统计照常计入）</span>
-        <button class="btn mini" onclick="setShowAllOff(true)">展开全部离线</button>
+        <span>已折叠 <b>${hiddenOff}</b> 台长期离线矿机</span>
+        <button class="btn mini" onclick="setShowAllOff(true)">展开全部</button>
       </div>`;
     } else {
       tip.style.display = 'none';
@@ -2782,18 +2775,18 @@ function render() {
         return kernelVerNum(s.kernel_ver) !== kernelVerNum(targetV);
       });
       const pct = users.length
-        ? `<span class="tag ${stale.length ? 'warn' : 'ok'}">${users.length - stale.length}/${users.length} 台已是最新</span>`
-        : '<span class="mut">暂无矿机上报该内核版本</span>';
+        ? `<span class="tag ${stale.length ? 'warn' : 'ok'}">${users.length - stale.length}/${users.length} 最新</span>`
+        : '<span class="mut">暂无机器</span>';
       return `<div class="kern-row">
         <span class="ver">${esc(k.label || name)}</span>
         <span class="tag">${esc(k.version || '?')}</span>
         <span class="mut">${esc(k.file || '')}${k.size ? ' · ' + (k.size / 1048576).toFixed(1) + ' MB' : ''}</span>
-        <span class="tag">${cached.length ? 'NAS 已缓存' : '下发时现下'}</span>
+        <span class="tag">${cached.length ? '已缓存' : '现下'}</span>
         ${pct}
         <span style="flex:1"></span>
         ${pendingRow}
-        ${stale.length ? `<button class="btn mini" onclick="batchKernel('${escJs(name)}')">↑ 升级 ${stale.length} 台</button>` : ''}
-        <button class="btn mini" onclick="batchCmd('update_kernel')">↓ 更新选中矿机</button>
+        ${stale.length ? `<button class="btn mini" onclick="batchKernel('${escJs(name)}')">升级 ${stale.length} 台</button>` : ''}
+        <button class="btn mini" onclick="batchCmd('update_kernel')">更新选中</button>
       </div>`;
     }).join('');
   }
@@ -2816,7 +2809,7 @@ function render() {
           ${d.day === today && (t.wallet_reward || {}).today > 0 ? `<span class="inc" style="background:var(--blue-soft);color:var(--blue-ink)" title="${esc(poolTip(d.day))}">实际 ${num(t.wallet_reward.today, 4)} ${esc(t.wallet_reward_coin || 'PRL')}</span>` : ''}
           ${d.paid ? `<span class="inc" title="矿池真实打款到账">实收 ${num(d.paid, 4)} PRL · ¥${num(d.paid_cny, 2)}</span>` : ''}
           <span class="inc" style="background:transparent;color:var(--muted)" title="按当日算力 × 收益率估算（近 7 日实收口径）">≈ ¥${num(d.cny, 2)}</span>
-          <span style="font-weight:400;color:var(--muted);font-size:11.5px">${d.rigs.length} 台有算力记录</span></div>
+          <span style="font-weight:400;color:var(--muted);font-size:11.5px">${d.rigs.length} 台</span></div>
         <div class="rigs-mini">${d.rigs.map(r => `
           <span class="rchip"><b>${esc(r.rig)}</b> ${num(r.ths, 1)} TH/s · ¥${num(r.cny, 2)}
             ${Object.entries(r.pools || {}).map(([p, u]) => ' · ' + esc(p) + ' ¥' + num(u * (S.fleet.total.prl_usd || 0) * (S.fleet.total.cny_rate || 7.1), 1)).join('')}</span>`).join('')}
@@ -2946,7 +2939,7 @@ document.addEventListener('keydown', (e) => {
 
 /* ---------- 改名（远程改群控中的名字） ---------- */
 async function renameRig(rig, cur) {
-  const v = prompt(`修改「${rig}」在群控看板里显示的名字：\n\n（机器标识 ${rig} 不会改变；矿机端会静默保存新名字）`, cur || rig);
+  const v = prompt(`修改「${rig}」显示名：`, cur || rig);
   if (v === null) return;
   const disp = String(v).trim();
   if (!disp) { alert('显示名不能为空。'); return; }
@@ -3065,9 +3058,8 @@ async function loadUsers() {
   const rows = shown.map(rowHtml).join('')
     || '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:14px">没有符合条件的账号</td></tr>';
   const hint = hidden > 0 || USERS_ALL
-    ? `<div class="utab-hint">共 ${all.length} 个账号，当前显示 ${shown.length} 个` +
-      (hidden > 0 ? `，已隐藏 <b>${hidden}</b> 个（无矿机或 ${USER_IDLE_DAYS} 日内未登录）` +
-        `<a href="javascript:setUsersAll(true)">显示全部</a>` : '') + '</div>'
+    ? `<div class="utab-hint">显示 ${shown.length} / ${all.length}` +
+      (hidden > 0 ? ` · 已隐藏 ${hidden} <a href="javascript:setUsersAll(true)">显示全部</a>` : '') + '</div>'
     : '';
   box.innerHTML = `<table class="utab"><thead><tr><th>账号</th><th>矿机</th><th>状态</th><th>最近登录</th></tr></thead><tbody>${rows}</tbody></table>${hint}`;
 }
@@ -3101,17 +3093,17 @@ async function batchCmd(cmd) {
     }
   }
   const tips = {
-    restart_miner: '批量重启选中矿机的矿工进程',
-    start_miner: '批量启动选中矿机挖矿',
-    stop_miner: '批量停止选中矿机挖矿',
-    gamemode_on: '批量开启游戏模式（检测到游戏进程时让卡）',
-    gamemode_off: '批量关闭游戏模式并恢复挖矿',
-    update_kernel: '从群控下载最新挖矿内核并重启矿工',
-    update_client: '把选中矿机的客户端升级到群控上的最新版本（矿机自下载、校验、替换后自动重启，约 30 秒）',
+    restart_miner: '重启选中矿机',
+    start_miner: '启动选中矿机',
+    stop_miner: '停止选中矿机',
+    gamemode_on: '开启游戏模式（让卡）',
+    gamemode_off: '关闭游戏模式（恢复）',
+    update_kernel: '更新挖矿内核',
+    update_client: '升级客户端',
   };
   const skipNote = skipped.length
-    ? `\n\n已跳过 ${skipped.length} 台离线：${skipped.join('、')}` : '';
-  if (!confirm(`${tips[cmd] || cmd}\n\n目标（${targets.length} 台，仅在线）：\n${targets.join('、')}${skipNote}`)) return;
+    ? `\n已跳过 ${skipped.length} 台离线：${skipped.join('、')}` : '';
+  if (!confirm(`${tips[cmd] || cmd}（${targets.length} 台）？\n${targets.join('、')}${skipNote}`)) return;
   let ok = 0, fail = 0;
   for (const rig of targets) {
     try {
@@ -3120,8 +3112,7 @@ async function batchCmd(cmd) {
       ok++;
     } catch (e) { fail++; }
   }
-  alert(`命令 ${cmd} 已下发：成功 ${ok} 台${fail ? '，失败 ' + fail + ' 台' : ''}`
-    + `${skipped.length ? `，跳过 ${skipped.length} 台离线` : ''}。矿机端将在轮询周期（≤30 秒）执行。`);
+  alert(`已下发：成功 ${ok} 台${fail ? '，失败 ' + fail + ' 台' : ''}${skipped.length ? `，跳过 ${skipped.length} 台` : ''}`);
 }
 async function batchKernel(name) {
   const item = ((S.kernels && S.kernels.catalog) || {})[name] || {};
@@ -3139,7 +3130,7 @@ async function batchKernel(name) {
     return kernelVerNum(s.kernel_ver) !== kernelVerNum(tv);
   }).map(r => r.name);
   if (!targets.length) { alert('该内核下没有需要升级的矿机。'); return; }
-  if (!confirm(`把 ${targets.length} 台矿机升级到 ${item.label || name} ${item.version || ''}？\n\n${targets.join('、')}\n\n矿机端会：暂停矿工 → 从群控下载新内核 → 覆盖安装 → 自动重启挖矿，约 1-2 分钟。`)) return;
+  if (!confirm(`升级 ${targets.length} 台矿机到 ${item.label || name} ${item.version || ''}？\n${targets.join('、')}`)) return;
   let ok = 0, fail = 0;
   for (const rig of targets) {
     try {
@@ -3148,7 +3139,7 @@ async function batchKernel(name) {
       ok++;
     } catch (e) { fail++; }
   }
-  alert(`已下发 ${ok} 台${fail ? '，失败 ' + fail + ' 台' : ''}。矿机端 ≤30 秒内执行，结果可在告警与矿机卡片的内核版本标签上确认。`);
+  alert(`已下发 ${ok} 台${fail ? '，失败 ' + fail + ' 台' : ''}`);
   setTimeout(load, 45000);
 }
 async function checkKernels() {
@@ -3161,21 +3152,21 @@ async function checkKernels() {
 async function toggleGM(rig, curOn) {
   const cmd = curOn ? 'gamemode_off' : 'gamemode_on';
   const tip = curOn
-    ? `关闭「${rig}」的游戏模式？矿机端将立即恢复挖矿。`
-    : `开启「${rig}」的游戏模式？矿机端检测到游戏进程（刀塔2、绝地求生等预设名单，矿机端可补充自定义）时自动暂停挖矿让出显卡，游戏退出后自动恢复。`;
+    ? `关闭「${rig}」游戏模式并恢复挖矿？`
+    : `开启「${rig}」游戏模式？`;
   if (!confirm(tip)) return;
   try {
     await api('/api/command', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ rig, cmd }) });
-    alert('命令已下发，矿机端将在下一个轮询周期执行（≤30 秒）。');
+    alert('已下发');
   } catch (e) { alert('下发失败：' + e.message); }
 }
 async function restart(rig) {
-  if (!confirm(`确定远程重启「${rig}」的矿工进程？\n将强杀矿工并按 start 脚本重新拉起，约 1 分钟恢复。`)) return;
+  if (!confirm(`重启「${rig}」矿工进程？`)) return;
   try {
     await api('/api/command', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ rig, cmd: 'restart_miner' }) });
-    alert('命令已下发，矿机 agent 将在下一个轮询周期执行（≤30 秒）。');
+    alert('已下发');
   } catch (e) { alert('下发失败：' + e.message); }
 }
 async function resolveAlert(id) {
@@ -3184,18 +3175,18 @@ async function resolveAlert(id) {
 }
 
 async function resetToken(rig) {
-  if (!confirm(`重置「${rig}」的接入码？\n\n适用场景：重装系统、更换客户端目录、新旧版本并存导致矿机端报 401。\n重置后矿机端下一次连接（上报/下载内核）会自动重新绑定，旧口令立即失效。`)) return;
+  if (!confirm(`重置「${rig}」接入码？旧密钥立即失效，下次上报自动重绑。`)) return;
   const r = await api('/api/rig_reset_token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rig }) }).catch(e => ({ ok: false, error: (e && e.message) || String(e) }));
-  alert(r.ok ? `已重置「${rig}」的接入码，矿机端下次连接将自动重新绑定。` : `失败：${r.error || '未知错误'}`);
+  alert(r.ok ? `已重置「${rig}」接入码` : `失败：${r.error || '未知错误'}`);
   if (r.ok) load();
 }
 
 /* ---------- 矿池 / 内核配置（更换矿池、切换内核） ---------- */
 const KERNEL_META = {
-  "SRBMiner-MULTI": { key: "srbminer", dev: "1%", note: "多卡通用，Pearl 官方推荐内核" },
-  "BzMiner": { key: "bzminer", dev: "2%", note: "低功耗优先，单卡省电；pearl 开发费 2%" },
-  "WildRig": { key: "wildrig", dev: "0%~2%", note: "支持 AMD/NVIDIA/Intel；pearlhash 对 RTX 30/40/50 系持续优化，连 pearlhash.xyz 池 0 开发费" },
+  "SRBMiner-MULTI": { key: "srbminer", dev: "1%", note: "多卡通用，官方推荐" },
+  "BzMiner": { key: "bzminer", dev: "2%", note: "低功耗优先" },
+  "WildRig": { key: "wildrig", dev: "0%~2%", note: "PearlHash 池 0 开发费" },
 };
 const CFG = { mode: "single", rigs: [], brand: "kryptex", node: "", kernel: "SRBMiner-MULTI" };
 
@@ -3268,7 +3259,7 @@ function cfgFillNodes(bid, curUrl) {
   const has = (b.nodes || []).some(n => n.url === curUrl);
   CFG.node = has ? curUrl : (b.nodes[0] ? b.nodes[0].url : "");
   sel.value = CFG.node;
-  $("cfgPoolNote").textContent = (b.note || "") + (b.fee ? ` · 费率 ${b.fee}` : "") + " · 仅限内置官方节点";
+  $("cfgPoolNote").textContent = [b.note || "", b.fee ? `费率 ${b.fee}` : ""].filter(Boolean).join(" · ");
 }
 
 function cfgBrandChange() {
@@ -3293,8 +3284,7 @@ function cfgFillKernels(curKernel) {
 
 function cfgKernelNote() {
   const m = KERNEL_META[CFG.kernel];
-  $("cfgKernelNote").textContent =
-    `已选 ${CFG.kernel}：开发费 ${m.dev}，${m.note}。矿机端没有该内核时会自动从群控下载。`;
+  $("cfgKernelNote").textContent = `已选 ${CFG.kernel} · 开发费 ${m.dev}`;
 }
 
 function cfgPickKernel(k) {
@@ -3317,8 +3307,7 @@ async function submitCfg() {
   const kernel = CFG.kernel;
   const targets = CFG.rigs;
   const label = CFG.mode === "single" ? `「${targets[0]}」` : `${targets.length} 台矿机`;
-  if (!confirm(`给 ${label} 下发配置？\n\n矿池：${poolName(poolUrl) || poolUrl}\n内核：${kernel}\n\n` +
-    `矿机端将在 ≤30 秒内执行：自动下载缺失内核 → 写入配置 → 重启矿工（约 1 分钟恢复）。`)) return;
+  if (!confirm(`给 ${label} 下发配置？\n矿池：${poolName(poolUrl) || poolUrl}\n内核：${kernel}`)) return;
   let okPool = 0, okKernel = 0, skip = 0, fail = 0;
   for (const rig of targets) {
     try {
@@ -3338,9 +3327,8 @@ async function submitCfg() {
     } catch (e) { fail++; }
   }
   closeCfg();
-  alert(`配置已下发：换矿池 ${okPool} 台、切内核 ${okKernel} 台` +
-    `${skip ? `、${skip} 台矿池相同已跳过` : ""}${fail ? `、失败 ${fail} 台` : ""}。\n` +
-    `矿机端 ≤30 秒内执行并重启矿工，约 1 分钟恢复；结果可在矿机卡片与告警中确认。`);
+  alert(`已下发：换池 ${okPool} 台、切核 ${okKernel} 台` +
+    `${skip ? `、跳过 ${skip} 台` : ""}${fail ? `、失败 ${fail} 台` : ""}`);
   setTimeout(load, 45000);
 }
 
@@ -3380,8 +3368,7 @@ function renderDownloads(dl) {
       <div class="dl-main">
         <div class="dl-t">${esc(i.title)}</div>
         <div class="dl-p">${esc(i.plat)}</div>
-        <div class="dl-d">安装包还没同步到群控 —— 在 NAS 的 <code>data/downloads/${esc(i.name)}</code>
-          放好文件后自动出现。</div>
+        <div class="dl-d">暂未上传（<code>${esc(i.name)}</code>）</div>
       </div>
     </div>`).join('');
 }
@@ -3424,7 +3411,7 @@ function toggleBox(id) {
     if (v === null) return;
     const box = $(id);
     if (!box) return;
-    if (v === '1') box.classList.add('collapsed');
+    box.classList.toggle('collapsed', v === '1');
     const fold = foldEl(id);
     if (fold) fold.textContent = v === '1' ? '展开' : '收起';
   });
