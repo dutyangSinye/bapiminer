@@ -103,6 +103,29 @@ class ProxyBypassTests(unittest.TestCase):
                 with self.assertRaises(urllib.error.URLError):
                     mc.http_json(url)
 
+    def test_migrate_server_to_https_success(self):
+        cfg = {"server": "http://bapimine.click:8099", "token": "rig-1"}
+        with patch.object(mc, "http_json", return_value={"ok": True}) as m_http, \
+             patch.object(mc, "save_config", return_value=True) as m_save:
+            self.assertTrue(mc.migrate_server_to_https(cfg))
+        self.assertEqual(cfg["server"], "https://bapimine.click")
+        m_http.assert_called_once_with("https://bapimine.click/api/health", timeout=3.0)
+        m_save.assert_called_once_with(cfg)
+
+    def test_migrate_server_to_https_keeps_legacy_on_failure(self):
+        cfg = {"server": "http://bapimine.click:8099", "token": "rig-1"}
+        with patch.object(mc, "http_json", side_effect=urllib.error.URLError("tls fail")), \
+             patch.object(mc, "save_config") as m_save:
+            self.assertFalse(mc.migrate_server_to_https(cfg))
+        self.assertEqual(cfg["server"], "http://bapimine.click:8099")
+        m_save.assert_not_called()
+
+    def test_migrate_server_to_https_skips_non_legacy(self):
+        for srv in ("https://bapimine.click", "https://custom.local:9000"):
+            cfg = {"server": srv}
+            with patch.object(mc, "http_json", side_effect=AssertionError("should not probe")):
+                self.assertFalse(mc.migrate_server_to_https(cfg))
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ProxyBypassTests)

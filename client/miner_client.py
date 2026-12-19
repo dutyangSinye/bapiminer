@@ -120,7 +120,7 @@ def save_config(cfg):
         return False
 
 # 发版时与 BaPiMiner.spec 的 version 一起改：中控端也用 data/client_release.json 里的同值
-CLIENT_VERSION = "1.13.0.25"
+CLIENT_VERSION = "1.13.0.26"
 EXE_PATH = sys.executable if getattr(sys, "frozen", False) else ""
 
 # ---------------------------------------------------------------- 升级链路信任根
@@ -640,6 +640,34 @@ SERVER_PRIMARY = "https://bapimine.click"            # 标准 HTTPS 443（默认
 SERVER_HTTP_FALLBACK = "http://bapimine.click:8099"  # 直连 HTTP 8099 兼容回退
 SERVER_LEGACY = os.environ.get("BAPIMINER_SERVER_FALLBACK", "").strip()
                       # 可选回退入口：通过环境变量注入，仓库里不写死任何备选域名
+LEGACY_HTTP_SERVERS = (
+    "http://bapimine.click:8099",
+    "http://www.bapimine.click:8099",
+    "http://43.159.169.178:8099",
+    "http://bapimine.click",
+    "http://www.bapimine.click",
+)
+
+
+def migrate_server_to_https(cfg, timeout=3.0):
+    """将旧版明文 HTTP/8099 中控地址自动平滑迁移至 HTTPS 443。
+
+    先探测 https://bapimine.click/api/health 确认本机网络/证书可用：
+    · 可用 → 更新 cfg["server"] 并落盘保存，返回 True
+    · 不可用 → 保留原地址避免矿机失联，返回 False
+    """
+    cur = str(cfg.get("server") or "").strip().rstrip("/").lower()
+    if cur not in LEGACY_HTTP_SERVERS:
+        return False
+    try:
+        resp = http_json(SERVER_PRIMARY.rstrip("/") + "/api/health", timeout=timeout)
+        if not isinstance(resp, dict) or not resp.get("ok"):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    cfg["server"] = SERVER_PRIMARY
+    save_config(cfg)
+    return True
 
 
 def pick_default_server(timeout=2.5):
@@ -3501,8 +3529,13 @@ class MiningEngine:
                 })
                 self.emit(event="stats", **self.stats)
 
-                # 群控上报
+                # 群控上报（若仍停留在旧版 HTTP/8099，每 5 分钟尝试探测并平滑迁移至 HTTPS 443）
                 if self.cfg.get("server") and self.cfg.get("token"):
+                    if (str(self.cfg.get("server") or "").strip().rstrip("/").lower() in LEGACY_HTTP_SERVERS
+                            and time.time() - getattr(self, "_https_mig_ts", 0.0) > 300):
+                        self._https_mig_ts = time.time()
+                        if migrate_server_to_https(self.cfg):
+                            log_write("已自动将中控入口迁移至 HTTPS：%s" % self.cfg["server"])
                     try:
                         http_json(self.cfg["server"].rstrip("/") + "/api/report",
                                   timeout=12, method="POST", payload={
@@ -3864,6 +3897,8 @@ def run_gui():
         log_write("首次启动，选择中控入口：%s" % cfg["server"])
     if not cfg.get("server"):
         cfg["server"] = DEFAULT_CFG["server"]
+    elif not _fresh_install and migrate_server_to_https(cfg):
+        log_write("已自动将中控入口迁移至 HTTPS：%s" % cfg["server"])
     # 内核目录检测一径条件：
     # 检测应当在“内核子目录”下，
     # 老布局是平铺在根目录，新布局已分目录。
