@@ -862,6 +862,63 @@ class TestSingleKernelGuarantee(EngineCase):
         }
         self.assertEqual(mc.parse_gpu_rates(bz, 2), [140.0, 83.0])
 
+        # SRBMiner 3.8.3+ 0-based (desktop without iGPU): gpu0 must NOT be dropped/shifted
+        srb_zero = {
+            "algorithms": [{
+                "hashrate": {
+                    "gpu": {
+                        "gpu0": 127.45e12,
+                        "gpu1": 126.69e12,
+                        "gpu2": 128.56e12,
+                        "gpu3": 126.40e12,
+                        "gpu4": 127.21e12,
+                        "total": 636.31e12,
+                    }
+                }
+            }]
+        }
+        self.assertEqual(
+            mc.parse_gpu_rates(srb_zero, 5),
+            [127.45, 126.69, 128.56, 126.4, 127.21],
+        )
+        # Single desktop GPU keyed gpu0
+        self.assertEqual(
+            mc.parse_gpu_rates({"algorithms": [{"hashrate": {"gpu": {"gpu0": 339.11e12, "total": 339.11e12}}}]}, 1),
+            [339.11],
+        )
+        # Genuinely dead gpu0 (value 0) must stay at slot 0, not shift #1..#4 left
+        srb_dead0 = {
+            "algorithms": [{
+                "hashrate": {
+                    "gpu": {
+                        "gpu0": 0,
+                        "gpu1": 126.69e12,
+                        "gpu2": 128.56e12,
+                        "gpu3": 126.40e12,
+                        "gpu4": 127.21e12,
+                    }
+                }
+            }]
+        }
+        self.assertEqual(
+            mc.parse_gpu_rates(srb_dead0, 5),
+            [0.0, 126.69, 128.56, 126.4, 127.21],
+        )
+        # Laptop / 1-based SRBMiner (iGPU occupies gpu0, so only gpu1 present)
+        self.assertEqual(
+            mc.parse_gpu_rates({"algorithms": [{"hashrate": {"gpu": {"gpu1": 150.43e12, "total": 150.43e12}}}]}, 1),
+            [150.43],
+        )
+        self.assertEqual(
+            mc.parse_gpu_rates({"algorithms": [{"hashrate": {"gpu": {"gpu1": 100.0e12, "gpu2": 110.0e12}}}]}, 2),
+            [100.0, 110.0],
+        )
+        # Single discrete GPU behind two skipped adapters (only gpu2 present)
+        self.assertEqual(
+            mc.parse_gpu_rates({"algorithms": [{"hashrate": {"gpu": {"gpu2": 150.43e12}}}]}, 1),
+            [150.43],
+        )
+
         # WildRig hashrate.threads format
         wr = {
             "hashrate": {

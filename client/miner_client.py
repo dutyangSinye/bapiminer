@@ -120,7 +120,7 @@ def save_config(cfg):
         return False
 
 # 发版时与 BaPiMiner.spec 的 version 一起改：中控端也用 data/client_release.json 里的同值
-CLIENT_VERSION = "1.13.0.26"
+CLIENT_VERSION = "1.13.0.27"
 EXE_PATH = sys.executable if getattr(sys, "frozen", False) else ""
 
 # ---------------------------------------------------------------- 升级链路信任根
@@ -1869,16 +1869,29 @@ def parse_gpu_rates(data, n):
         if prev is None or score > prev[0] or (score == prev[0] and seq > prev[1]):
             best[idx] = (score, seq, float(val))
 
-    # 1) SRBMiner 3.8.3+：algorithms[0].hashrate.gpu = {"gpu1": H/s, "gpu2": H/s, "total": ...}
+    # 1) SRBMiner 3.8.3+：algorithms[0].hashrate.gpu = {"gpu0": H/s, ...}（无核显台式机 0 起始）
+    #    或 {"gpu1": H/s, ...}（带核显笔记本等跳过 gpu0 的 1 起始），按是否存在 gpu0 键动态对齐
     try:
         algs = data.get("algorithms") if isinstance(data, dict) else None
         if isinstance(algs, list) and algs:
             hr = (algs[0] or {}).get("hashrate") or {}
             g = hr.get("gpu") if isinstance(hr.get("gpu"), dict) else {}
+            gpu_entries = []
+            gpu_nums = []
             for k, v in g.items():
-                mt = re.match(r"gpu(\d+)$", str(k))
-                if mt and isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
-                    _put(int(mt.group(1)) - 1, float(v) * 1e-12, 95)
+                mt = re.fullmatch(r"gpu(\d+)", str(k), re.I)
+                if not mt:
+                    continue
+                gnum = int(mt.group(1))
+                gpu_nums.append(gnum)
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                    gpu_entries.append((gnum, float(v) * 1e-12))
+            if gpu_nums:
+                offset = 0 if 0 in gpu_nums else 1
+                if offset == 1 and len(gpu_nums) == 1 and n == 1:
+                    offset = gpu_nums[0]
+                for gnum, val_ths in gpu_entries:
+                    _put(gnum - offset, val_ths, 95)
     except Exception:  # noqa: BLE001
         pass
 
