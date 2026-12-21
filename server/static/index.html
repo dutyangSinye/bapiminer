@@ -583,16 +583,22 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .spark-cap{display:flex;align-items:center;justify-content:space-between;gap:8px;
   font-size:10.5px;color:var(--muted);font-weight:600;letter-spacing:.01em;margin-bottom:4px}
 .spark-cap span:last-child{font-variant-numeric:tabular-nums;font-family:var(--mono);font-size:10px}
-.gpu-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 0 10px}
+.gpu-row{display:grid;grid-template-columns:1fr;gap:4px;margin:0 0 10px}
 .gpu-chip{font-size:11px;color:var(--text-2);background:var(--card-2);border:1px solid var(--line-soft);
-  border-radius:8px;padding:5px 8px;transition:.15s;display:flex;align-items:center;gap:5px;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  border-radius:8px;padding:4px 8px;transition:.15s;
+  display:grid;grid-template-columns:minmax(26px,auto) minmax(0,1fr) 36px 32px 42px;align-items:center;gap:5px;
+  white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
 .gpu-chip .gidx{font-family:var(--mono);font-size:10px;font-weight:700;color:var(--muted);
-  background:var(--line-soft);border-radius:4px;padding:0 4px;flex:none}
-.gpu-chip b{color:var(--text);font-weight:650}
-.gpu-chip .gw{margin-left:auto;color:var(--muted);font-family:var(--mono);font-size:10.5px}
+  background:var(--line-soft);border-radius:4px;padding:1px 4px;text-align:center}
+.gpu-chip .grate{color:var(--text);font-family:var(--mono);font-size:11.5px;font-weight:700;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gpu-chip .gtemp{color:var(--text-2);font-family:var(--mono);font-size:11px;font-weight:600;text-align:right}
+.gpu-chip .gfan{color:var(--muted);font-family:var(--mono);font-size:10.5px;text-align:right}
+.gpu-chip .gw{color:var(--muted);font-family:var(--mono);font-size:10.5px;text-align:right}
 .gpu-chip.hot{border-color:rgba(239,68,68,.3);background:var(--up-soft)}
-.gpu-chip.hot b{color:var(--up-ink)}
+.gpu-chip.hot .gtemp{color:var(--up-ink);font-weight:700}
+.gpu-chip.zero{border-color:rgba(245,158,11,.35);background:var(--gold-soft)}
+.gpu-chip.zero .grate{color:var(--gold-ink)}
 .rig-ft{display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--line-soft)}
 .rig-ft .info{font-size:11.5px;color:var(--text-2);flex:1;min-width:0;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px}
@@ -2162,9 +2168,20 @@ function rigCard(r) {
   // ★ 单卡时不再重复渲染 GPU 芯片行：上方四宫格已有「温度/风扇」「功耗」，
   //   再画一条「#0 64°C 53% · 256W」是同一组数字的第二次出现，纯冗余还挤高度。
   //   多卡时才需要逐卡明细（此时四宫格给的是聚合值，看不出是哪张卡热）。
-  const gpuChips = gpus.length > 1 ? gpus.map(g =>
-    `<span class="gpu-chip ${Number(g.temp) >= 80 ? 'hot' : ''}"><span class="gidx">#${esc(g.index)}</span><b>${num(g.temp, 0)}°C</b><span>${num(g.fan, 0)}%</span><span class="gw">${num(g.power, 0)}W</span></span>`
-  ).join('') : '';
+  const mRates = Array.isArray(m0.gpu_rates) && m0.gpu_rates.length === gpus.length
+    ? m0.gpu_rates : null;
+  const gpuChips = gpus.length > 1 ? gpus.map((g, i) => {
+    const gThs = g.ths != null && Number.isFinite(Number(g.ths)) ? Number(g.ths) : NaN;
+    const rThs = mRates && mRates[i] != null && Number.isFinite(Number(mRates[i])) ? Number(mRates[i]) : NaN;
+    const rawRate = (Number.isFinite(gThs) && (gThs > 0 || !Number.isFinite(rThs))) ? gThs : rThs;
+    const hasRate = Number.isFinite(rawRate) && rawRate >= 0;
+    const rateTxt = hasRate ? `${num(rawRate, 1)} TH/s` : '—';
+    const hotCls = Number(g.temp) >= 80 ? ' hot' : '';
+    const zeroCls = hasRate && rawRate <= 0 && mAlive ? ' zero' : '';
+    const tipModel = g.model ? esc(String(g.model).replace('NVIDIA GeForce ', '')) + ' · ' : '';
+    const tip = `#${esc(g.index)} ${tipModel}${hasRate ? num(rawRate, 1) + ' TH/s' : '算力未知'} · ${num(g.temp, 0)}°C · 风扇 ${num(g.fan, 0)}% · ${num(g.power, 0)}W`;
+    return `<span class="gpu-chip${hotCls}${zeroCls}" title="${tip}"><span class="gidx">#${esc(g.index)}</span><b class="grate">${rateTxt}</b><span class="gtemp">${num(g.temp, 0)}°C</span><span class="gfan">${num(g.fan, 0)}%</span><span class="gw">${num(g.power, 0)}W</span></span>`;
+  }).join('') : '';
   const conflicts = s.conflicts || [];
   const conflictTag = conflicts.length
     ? `<span class="tag err" title="本机在跑：${esc(conflicts.join('、'))}，会抢显卡拉低算力">⚠ 其他矿工 ${conflicts.length}</span>`

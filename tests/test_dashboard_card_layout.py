@@ -114,6 +114,10 @@ def main():
     check("单卡时 gpu-row 不出现（与四宫格冗余）",
           "gpus.length > 1" in src)
     check("多卡仍保留逐卡明细", "gpu-chip" in src)
+    check("多卡逐卡显示算力（grate + TH/s）",
+          'class="grate"' in src and "TH/s" in src and "m0.gpu_rates" in src)
+    check("逐卡算力优先 g.ths 并回退 gpu_rates",
+          "const mRates = Array.isArray(m0.gpu_rates)" in src)
 
     print("\n=== F. 曲线区有标题说明 ===")
     check("存在 spark-cap 样式", ".spark-cap" in src)
