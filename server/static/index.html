@@ -595,6 +595,10 @@ html[data-theme="dark"] .theme-btn .ic-sun{display:inline-block}
 .gpu-chip .gtemp{color:var(--text-2);font-family:var(--mono);font-size:11px;font-weight:600;text-align:right}
 .gpu-chip .gfan{color:var(--muted);font-family:var(--mono);font-size:10.5px;text-align:right}
 .gpu-chip .gw{color:var(--muted);font-family:var(--mono);font-size:10.5px;text-align:right}
+.gpu-chip .gmodel{color:var(--muted);font-size:10.5px;font-weight:600;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.gpu-chip.mixed{grid-template-columns:minmax(24px,auto) minmax(0,1fr) 72px 34px 30px 40px}
+.gpu-chip.mixed .grate{text-align:right}
 .gpu-chip.hot{border-color:rgba(239,68,68,.3);background:var(--up-soft)}
 .gpu-chip.hot .gtemp{color:var(--up-ink);font-weight:700}
 .gpu-chip.zero{border-color:rgba(245,158,11,.35);background:var(--gold-soft)}
@@ -2168,6 +2172,32 @@ function rigCard(r) {
   // ★ 单卡时不再重复渲染 GPU 芯片行：上方四宫格已有「温度/风扇」「功耗」，
   //   再画一条「#0 64°C 53% · 256W」是同一组数字的第二次出现，纯冗余还挤高度。
   //   多卡时才需要逐卡明细（此时四宫格给的是聚合值，看不出是哪张卡热）。
+  const shortGpuName = m => String(m || '')
+    .replace(/^NVIDIA\s+GeForce\s+/i, '')
+    .replace(/^NVIDIA\s+/i, '')
+    .replace(/^AMD\s+Radeon\s+/i, '')
+    .trim();
+  const shortGpuTag = m => shortGpuName(m)
+    .replace(/\bRTX\s+/i, '')
+    .replace(/\bGTX\s+/i, '')
+    .replace(/\s+Laptop\s+GPU\b/i, 'M')
+    .replace(/\bSUPER\b/i, 'S')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const gpuModels = gpus.map(g => shortGpuName(g.model || s.model)).filter(Boolean);
+  const gpuModelCounts = [];
+  const gpuModelSeen = new Map();
+  gpuModels.forEach(m => {
+    if (gpuModelSeen.has(m)) gpuModelSeen.set(m, gpuModelSeen.get(m) + 1);
+    else { gpuModelSeen.set(m, 1); gpuModelCounts.push(m); }
+  });
+  const hasMixedGpus = gpuModelCounts.length > 1;
+  const gpuSummaryTxt = gpuModelCounts.length
+    ? gpuModelCounts.map(m => {
+        const cnt = gpuModelSeen.get(m);
+        return cnt > 1 ? `${m} ×${cnt}` : m;
+      }).join(' + ')
+    : shortGpuName(s.model);
   const mRates = Array.isArray(m0.gpu_rates) && m0.gpu_rates.length === gpus.length
     ? m0.gpu_rates : null;
   const gpuChips = gpus.length > 1 ? gpus.map((g, i) => {
@@ -2178,9 +2208,13 @@ function rigCard(r) {
     const rateTxt = hasRate ? `${num(rawRate, 1)} TH/s` : '—';
     const hotCls = Number(g.temp) >= 80 ? ' hot' : '';
     const zeroCls = hasRate && rawRate <= 0 && mAlive ? ' zero' : '';
-    const tipModel = g.model ? esc(String(g.model).replace('NVIDIA GeForce ', '')) + ' · ' : '';
+    const mixCls = hasMixedGpus ? ' mixed' : '';
+    const gModelFull = shortGpuName(g.model);
+    const gModelHtml = hasMixedGpus
+      ? `<span class="gmodel">${esc(shortGpuTag(g.model) || '—')}</span>` : '';
+    const tipModel = gModelFull ? esc(gModelFull) + ' · ' : '';
     const tip = `#${esc(g.index)} ${tipModel}${hasRate ? num(rawRate, 1) + ' TH/s' : '算力未知'} · ${num(g.temp, 0)}°C · 风扇 ${num(g.fan, 0)}% · ${num(g.power, 0)}W`;
-    return `<span class="gpu-chip${hotCls}${zeroCls}" title="${tip}"><span class="gidx">#${esc(g.index)}</span><b class="grate">${rateTxt}</b><span class="gtemp">${num(g.temp, 0)}°C</span><span class="gfan">${num(g.fan, 0)}%</span><span class="gw">${num(g.power, 0)}W</span></span>`;
+    return `<span class="gpu-chip${mixCls}${hotCls}${zeroCls}" title="${tip}"><span class="gidx">#${esc(g.index)}</span>${gModelHtml}<b class="grate">${rateTxt}</b><span class="gtemp">${num(g.temp, 0)}°C</span><span class="gfan">${num(g.fan, 0)}%</span><span class="gw">${num(g.power, 0)}W</span></span>`;
   }).join('') : '';
   const conflicts = s.conflicts || [];
   const conflictTag = conflicts.length
@@ -2282,8 +2316,8 @@ function rigCard(r) {
     <div class="rig-sum">
       <div class="sum-l">
         <div class="big"><b>${num(s.ths, 1)}</b><span>TH/s</span></div>
-        ${(s.model || gm) ? `<div class="sum-sub" title="${s.model ? esc(s.model) : ''}">${[
-          s.model ? esc(s.model).replace('NVIDIA GeForce ', '') : '',
+        ${(gpuSummaryTxt || s.model || gm) ? `<div class="sum-sub" title="${esc(gpuSummaryTxt || s.model || '')}">${[
+          esc(gpuSummaryTxt),
           gm ? '⏸ 让卡中' + (s.game_proc ? '（' + esc(s.game_proc) + '）' : '')
              : (r.remote_stop ? '⏹ 已停止' : '')
         ].filter(Boolean).join(' · ')}</div>` : ''}

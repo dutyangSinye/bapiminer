@@ -118,6 +118,8 @@ def main():
           'class="grate"' in src and "TH/s" in src and "m0.gpu_rates" in src)
     check("逐卡算力优先 g.ths 并回退 gpu_rates",
           "const mRates = Array.isArray(m0.gpu_rates)" in src)
+    check("混插不同显卡时摘要与逐卡行均标识型号",
+          "hasMixedGpus" in src and 'class="gmodel"' in src and "gpuSummaryTxt" in src)
 
     print("\n=== F. 曲线区有标题说明 ===")
     check("存在 spark-cap 样式", ".spark-cap" in src)
