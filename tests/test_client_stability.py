@@ -919,6 +919,21 @@ class TestSingleKernelGuarantee(EngineCase):
             [150.43],
         )
 
+        # uint64 underflow / absurd outlier readings must be ignored on both total & per-GPU
+        underflow = 18446561.7e12
+        self.assertEqual(mc._to_ths(underflow), 0.0)
+        self.assertEqual(mc._to_ths(-5e12), 0.0)
+        self.assertEqual(mc._to_ths(float("nan")), 0.0)
+        self.assertEqual(mc._to_ths(float("inf")), 0.0)
+        wr_glitch = {
+            "hashrate": {
+                "total": [underflow, 295.0e12, 295.1e12],
+                "threads": [[underflow, 98.0e12], [99.0e12, 99.1e12], [98.0e12, 97.9e12]],
+            }
+        }
+        self.assertAlmostEqual(mc._best_hashrate(wr_glitch), 295.1, places=3)
+        self.assertEqual(mc.parse_gpu_rates(wr_glitch, 3), [98.0, 99.1, 97.9])
+
         # WildRig hashrate.threads format
         wr = {
             "hashrate": {

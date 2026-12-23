@@ -208,6 +208,8 @@ OFFLINE_SEC = int(os.environ.get("OFFLINE_SEC", "150"))
 SAMPLE_KEEP_DAYS = 7
 TEMP_WARN_C = float(os.environ.get("TEMP_WARN", "83"))
 HASHRATE_DROP_PCT = 25.0          # 相对 1 小时均值降幅告警阈值
+MAX_GPU_THS = 2000.0              # 单卡算力合理上限（TH/s），过滤 uint64 下溢等误报
+MAX_RIG_THS = 20000.0             # 单机算力合理上限（TH/s），过滤 uint64 下溢等误报
 HASHRATE_ALERT_COOLDOWN = 3600    # 同机同因告警冷却
 INCOME_SRC = os.environ.get(
     "INCOME_SRC", "https://www.vminers.com/gpu-hashrate/")
@@ -1262,8 +1264,8 @@ def resolve_alert(rig, kind):
 def rig_avg_ths(rig, window_sec):
     c = db()
     row = c.execute(
-        "SELECT AVG(ths) a FROM samples WHERE rig=? AND ts>? AND ths>0",
-        (rig, time.time() - window_sec)).fetchone()
+        "SELECT AVG(ths) a FROM samples WHERE rig=? AND ts>? AND ths>0 AND ths<=?",
+        (rig, time.time() - window_sec, MAX_RIG_THS)).fetchone()
     return row["a"] or 0.0
 
 
@@ -1741,8 +1743,8 @@ def rate_actual(days=7):
         rows = c.execute(
             "SELECT dkey, SUM(aths) FROM ("
             "  SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, AVG(ths) aths "
-            "  FROM samples WHERE ts>? AND ths>0 GROUP BY dkey, rig"
-            ") GROUP BY dkey", (since,)).fetchall()
+            "  FROM samples WHERE ts>? AND ths>0 AND ths<=? GROUP BY dkey, rig"
+            ") GROUP BY dkey", (since, MAX_RIG_THS)).fetchall()
         for dkey, ths in rows:
             day = time.strftime("%Y-%m-%d", time.gmtime(int(dkey) * 86400))
             if (ths or 0) > 0:
@@ -2789,6 +2791,23 @@ def _clean_text(val, maxlen=128, strip_angles=True):
     return s.strip()[:maxlen]
 
 
+def _is_bad_ths(val, limit=MAX_RIG_THS):
+    if val is None or isinstance(val, bool):
+        return False
+    try:
+        x = float(val)
+    except (TypeError, ValueError):
+        return False
+    return (not math.isfinite(x)) or x < 0.0 or x > limit
+
+
+def _clean_ths(val, limit=MAX_RIG_THS):
+    x = _safe_num(val)
+    if x < 0.0 or x > limit:
+        return 0.0
+    return x
+
+
 def _sanitize_gpus(raw_gpus):
     out = []
     if not isinstance(raw_gpus, list):
@@ -2808,7 +2827,7 @@ def _sanitize_gpus(raw_gpus):
             "mem_total": round(_safe_num(g.get("mem_total")), 2),
             "fan": round(_safe_num(g.get("fan")), 2),
             "power": round(_safe_num(g.get("power")), 2),
-            "ths": round(_safe_num(g.get("ths")), 4),
+            "ths": round(_clean_ths(g.get("ths"), MAX_GPU_THS), 4),
         })
     return out
 
@@ -2821,11 +2840,11 @@ def _sanitize_miners(raw_miners):
         if not isinstance(m, dict):
             continue
         gr_raw = m.get("gpu_rates")
-        gr = [_safe_num(x) for x in gr_raw[:32]] if isinstance(gr_raw, list) else []
+        gr = [_clean_ths(x, MAX_GPU_THS) for x in gr_raw[:32]] if isinstance(gr_raw, list) else []
         ent = {
             "type": _clean_text(m.get("type"), maxlen=32),
             "alive": bool(m.get("alive")),
-            "ths": _safe_num(m.get("ths")),
+            "ths": _clean_ths(m.get("ths"), MAX_RIG_THS),
             "accepted": max(0, _safe_int(m.get("accepted"))),
             "rejected": max(0, _safe_int(m.get("rejected"))),
             "uptime": max(0, _safe_int(m.get("uptime"))) if m.get("uptime") is not None else None,
@@ -2880,8 +2899,13 @@ def handle_report(payload, client_ip=""):
     # 它把「停止」也算进 game_mode，所以这里只存不算。
     rs = 1 if payload.get("remote_stop") else 0
 
+    raw_miners_in = payload.get("miners") or []
+    bad_ths = any(
+        _is_bad_ths(m.get("ths"), MAX_RIG_THS)
+        for m in raw_miners_in if isinstance(m, dict)
+    )
     gpus = _sanitize_gpus(payload.get("gpus") or [])
-    miners = _sanitize_miners(payload.get("miners") or [])
+    miners = _sanitize_miners(raw_miners_in)
     ths = 0.0
     accepted = rejected = 0
     uptime = None
@@ -2891,6 +2915,9 @@ def handle_report(payload, client_ip=""):
         rejected += int(m.get("rejected") or 0)
         if m.get("uptime"):
             uptime = m["uptime"]
+    if ths > MAX_RIG_THS or ths < 0:
+        bad_ths = True
+        ths = 0.0
     power = sum(float(g.get("power") or 0) for g in gpus)
     temp = max([float(g.get("temp") or 0) for g in gpus], default=0)
     fan = max([float(g.get("fan") or 0) for g in gpus], default=0)
@@ -2941,10 +2968,13 @@ def handle_report(payload, client_ip=""):
              cver_clean, cver_clean,
              pool_clean, pool_clean,
              disp, disp, client_ip or "", client_ip or "", name))
-        c.execute(
-            "INSERT INTO samples(rig,ts,ths,power,temp,fan,accepted,rejected,uptime,pool) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (name, time.time(), ths, power, temp, fan, accepted, rejected, uptime,
-             (miners[0].get("pool") if miners else "") or ""))
+        if not bad_ths:
+            c.execute(
+                "INSERT INTO samples(rig,ts,ths,power,temp,fan,accepted,rejected,uptime,pool) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (name, time.time(), ths, power, temp, fan, accepted, rejected, uptime,
+                 (miners[0].get("pool") if miners else "") or ""))
+        else:
+            print("[report] 忽略异常算力采样：%s raw_miners=%r" % (name, [m.get("ths") for m in raw_miners_in if isinstance(m, dict)]), flush=True)
         c.commit()
     if client_ip:
         ip_geo_async(client_ip)
@@ -2965,7 +2995,7 @@ def handle_report(payload, client_ip=""):
     else:
         resolve_alert(name, "temp_high")
     # 算力骤降
-    if ths > 0.1:
+    if not bad_ths and ths > 0.1:
         avg = rig_avg_ths(name, 3600)
         if avg > 0.1 and ths < avg * (1 - HASHRATE_DROP_PCT / 100.0):
             add_alert(name, "warn", "hashrate_drop",
@@ -2997,7 +3027,8 @@ def rollup_daily_hashrate(c=None):
     now = time.time()
     rows = c.execute(
         "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, AVG(ths) aths "
-        "FROM samples WHERE ths>0 GROUP BY dkey, rig"
+        "FROM samples WHERE ths>0 AND ths<=? GROUP BY dkey, rig",
+        (MAX_RIG_THS,)
     ).fetchall()
     for dkey, rig, aths in rows:
         if not aths or aths <= 0:
@@ -3029,14 +3060,14 @@ def daily_hashrate_map(c, start_day, vis=None):
     try:
         if vis_list is None:
             rows = c.execute(
-                "SELECT day, rig, ths FROM daily_hashrate WHERE day >= ? AND ths > 0",
-                (start_day,),
+                "SELECT day, rig, ths FROM daily_hashrate WHERE day >= ? AND ths > 0 AND ths <= ?",
+                (start_day, MAX_RIG_THS),
             ).fetchall()
         else:
             qs = ",".join("?" * len(vis_list))
             rows = c.execute(
-                "SELECT day, rig, ths FROM daily_hashrate WHERE day >= ? AND ths > 0 AND rig IN (%s)" % qs,
-                [start_day] + vis_list,
+                "SELECT day, rig, ths FROM daily_hashrate WHERE day >= ? AND ths > 0 AND ths <= ? AND rig IN (%s)" % qs,
+                [start_day, MAX_RIG_THS] + vis_list,
             ).fetchall()
         for day, rig, ths in rows:
             if ths and ths > 0:
@@ -3052,15 +3083,15 @@ def daily_hashrate_map(c, start_day, vis=None):
         if vis_list is None:
             rows = c.execute(
                 "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, AVG(ths) aths "
-                "FROM samples WHERE ts >= ? AND ths > 0 GROUP BY dkey, rig",
-                (since_utc,),
+                "FROM samples WHERE ts >= ? AND ths > 0 AND ths <= ? GROUP BY dkey, rig",
+                (since_utc, MAX_RIG_THS),
             ).fetchall()
         else:
             qs = ",".join("?" * len(vis_list))
             rows = c.execute(
                 "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, AVG(ths) aths "
-                "FROM samples WHERE ts >= ? AND ths > 0 AND rig IN (%s) GROUP BY dkey, rig" % qs,
-                [since_utc] + vis_list,
+                "FROM samples WHERE ts >= ? AND ths > 0 AND ths <= ? AND rig IN (%s) GROUP BY dkey, rig" % qs,
+                [since_utc, MAX_RIG_THS] + vis_list,
             ).fetchall()
         for dkey, rig, aths in rows:
             if aths and aths > 0:
@@ -3124,8 +3155,8 @@ def rig_history_series(rig, window_h=None, step=None):
     c = db()
     rows = c.execute(
         "SELECT CAST(ts / ? AS INTEGER) AS b, AVG(ths) AS ths, AVG(power) AS power, "
-        "AVG(temp) AS temp FROM samples WHERE rig=? AND ts>? GROUP BY b ORDER BY b",
-        (step, rig, start)).fetchall()
+        "AVG(temp) AS temp FROM samples WHERE rig=? AND ts>? AND ths>=0 AND ths<=? GROUP BY b ORDER BY b",
+        (step, rig, start, MAX_RIG_THS)).fetchall()
     got = {int(x["b"]): x for x in rows}
     out = []
     for b in range(int(start // step), int(now // step) + 1):
@@ -3294,8 +3325,8 @@ def fleet_payload(auth=None):
 def history_payload(rig, hours):
     c = db()
     rows = c.execute(
-        "SELECT ts,ths,power,temp,fan,accepted,rejected FROM samples WHERE rig=? AND ts>? ORDER BY ts",
-        (rig, time.time() - hours * 3600)).fetchall()
+        "SELECT ts,ths,power,temp,fan,accepted,rejected FROM samples WHERE rig=? AND ts>? AND ths>=0 AND ths<=? ORDER BY ts",
+        (rig, time.time() - hours * 3600, MAX_RIG_THS)).fetchall()
     return {"ok": True, "rig": rig, "samples": [dict(x) for x in rows]}
 
 
@@ -3907,25 +3938,25 @@ def daily_payload(days=30, auth=None):
         try:
             rows = c.execute(
                 "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, pool, AVG(ths) aths, MAX(temp) mtemp "
-                "FROM samples WHERE ts>? AND ths>0 GROUP BY dkey,rig,pool ORDER BY dkey DESC",
-                (since,)).fetchall()
+                "FROM samples WHERE ts>? AND ths>0 AND ths<=? GROUP BY dkey,rig,pool ORDER BY dkey DESC",
+                (since, MAX_RIG_THS)).fetchall()
         except sqlite3.OperationalError:  # 老库无 pool 列
             rows = c.execute(
                 "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, '' pool, AVG(ths) aths, MAX(temp) mtemp "
-                "FROM samples WHERE ts>? AND ths>0 GROUP BY dkey,rig ORDER BY dkey DESC",
-                (since,)).fetchall()
+                "FROM samples WHERE ts>? AND ths>0 AND ths<=? GROUP BY dkey,rig ORDER BY dkey DESC",
+                (since, MAX_RIG_THS)).fetchall()
     else:
         qs = ",".join("?" * len(vis))
-        args = [since] + list(vis)
+        args = [since, MAX_RIG_THS] + list(vis)
         try:
             rows = c.execute(
                 "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, pool, AVG(ths) aths, MAX(temp) mtemp "
-                "FROM samples WHERE ts>? AND ths>0 AND rig IN (%s) GROUP BY dkey,rig,pool ORDER BY dkey DESC" % qs,
+                "FROM samples WHERE ts>? AND ths>0 AND ths<=? AND rig IN (%s) GROUP BY dkey,rig,pool ORDER BY dkey DESC" % qs,
                 args).fetchall()
         except sqlite3.OperationalError:  # 老库无 pool 列
             rows = c.execute(
                 "SELECT CAST((ts+28800)/86400 AS INT) dkey, rig, '' pool, AVG(ths) aths, MAX(temp) mtemp "
-                "FROM samples WHERE ts>? AND ths>0 AND rig IN (%s) GROUP BY dkey,rig ORDER BY dkey DESC" % qs,
+                "FROM samples WHERE ts>? AND ths>0 AND ths<=? AND rig IN (%s) GROUP BY dkey,rig ORDER BY dkey DESC" % qs,
                 args).fetchall()
     days_out = {}
     avg = rate_avg()

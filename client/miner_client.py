@@ -18,6 +18,7 @@ import ctypes.wintypes as _wt
 import hashlib
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -1699,11 +1700,18 @@ def query_gpus(retries=2, timeout=15):
     return best_gpus
 
 
+MAX_GPU_THS = 2000.0   # 单卡算力上限（TH/s），拦截 uint64 下溢（~1.84e7）等脏值
+MAX_RIG_THS = 20000.0  # 单机算力上限（TH/s），拦截内核异常暴冲/下溢脏值
+
+
 def _to_ths(v):
     if v is None:
         return 0.0
     if isinstance(v, (int, float)):
-        return float(v) * UNIT_THS[""]
+        if isinstance(v, bool):
+            return 0.0
+        val = float(v) * UNIT_THS[""]
+        return val if math.isfinite(val) and 0.0 < val <= MAX_RIG_THS else 0.0
     if isinstance(v, dict):
         for k in ("value", "val", "hashrate", "total"):
             if k in v:
@@ -1711,9 +1719,11 @@ def _to_ths(v):
         return 0.0
     m = re.search(r"([\d.]+)\s*([HKGTM])?H/s", str(v), re.I)
     if m:
-        return float(m.group(1)) * UNIT_THS.get((m.group(2) or "").upper(), UNIT_THS[""])
+        val = float(m.group(1)) * UNIT_THS.get((m.group(2) or "").upper(), UNIT_THS[""])
+        return val if math.isfinite(val) and 0.0 < val <= MAX_RIG_THS else 0.0
     try:
-        return float(v) * UNIT_THS[""]
+        val = float(v) * UNIT_THS[""]
+        return val if math.isfinite(val) and 0.0 < val <= MAX_RIG_THS else 0.0
     except (TypeError, ValueError):
         return 0.0
 
@@ -1861,7 +1871,7 @@ def parse_gpu_rates(data, n):
 
     def _put(idx, val, score):
         nonlocal seq
-        if idx < 0 or val <= 0:
+        if idx < 0 or not math.isfinite(val) or val <= 0 or val > MAX_GPU_THS:
             return
         seq += 1
         prev = best.get(idx)
